@@ -117,6 +117,18 @@ def _investigate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve(args: argparse.Namespace) -> int:
+    import os
+
+    import uvicorn
+
+    os.environ.setdefault("AUDIT_DB", args.db)
+    os.environ.setdefault("AUDIT_STATE_DIR", args.state)
+    os.environ.setdefault("AUDIT_LLM", args.llm)
+    uvicorn.run("audit_copilot.api.main:app", host=args.host, port=args.port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="audit-copilot")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -150,6 +162,14 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--rules-only", action="store_true", help="skip anomaly-only cases")
     i.add_argument("--evaluate", action="store_true", help="score against ground truth")
     i.set_defaults(func=_investigate)
+
+    v = sub.add_parser("serve", help="run the API (docs at /docs)")
+    v.add_argument("--db", default="data/audit.db")
+    v.add_argument("--state", default="data/state", help="folder for runs, checkpoints, log")
+    v.add_argument("--llm", choices=["fake", "azure"], default="fake")
+    v.add_argument("--host", default="127.0.0.1")
+    v.add_argument("--port", type=int, default=8000)
+    v.set_defaults(func=_serve)
 
     args = parser.parse_args(argv)
     return args.func(args)

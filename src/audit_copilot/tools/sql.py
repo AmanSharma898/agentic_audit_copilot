@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ class TransactionStore:
     def __init__(self, con: sqlite3.Connection) -> None:
         self.con = con
         self.con.row_factory = sqlite3.Row
+        self._lock = threading.Lock()  # the API serves requests from several threads
 
     @classmethod
     def open(cls, path: str | Path) -> TransactionStore:
@@ -35,7 +37,8 @@ class TransactionStore:
         return cls(con)
 
     def _rows(self, sql: str, params: list[Any] | tuple = ()) -> list[dict[str, Any]]:
-        return [dict(r) for r in self.con.execute(sql, params).fetchall()]
+        with self._lock:
+            return [dict(r) for r in self.con.execute(sql, params).fetchall()]
 
     # ----- lookups used by code -----
 
@@ -47,6 +50,10 @@ class TransactionStore:
             f"SELECT {TX_COLUMNS} FROM transactions WHERE txn_id IN ({marks}) ORDER BY booked_at",
             list(txn_ids),
         )
+
+    def period(self) -> tuple[str, str]:
+        r = self._rows("SELECT MIN(booked_at) AS a, MAX(booked_at) AS b FROM transactions")[0]
+        return (r["a"] or "")[:10], (r["b"] or "")[:10]
 
     def existing_txn_ids(self, txn_ids: list[str]) -> set[str]:
         return {r["txn_id"] for r in self.get_transactions(list(set(txn_ids)))}

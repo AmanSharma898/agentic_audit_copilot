@@ -9,6 +9,7 @@ invented citation or a schema error.
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
@@ -52,6 +53,10 @@ def _tool_results(req: ChatRequest) -> dict[str, list[tuple[dict, Any]]]:
         if m.role == "tool" and m.name:
             out[m.name].append((args_by_id.get(m.tool_call_id or "", {}), json.loads(m.content)))
     return out
+
+
+def _first_sentence(text: str) -> str:
+    return re.split(r"\.\s", text)[0].rstrip(".")
 
 
 def _eur(x: float) -> str:
@@ -194,7 +199,7 @@ class FakeLLM:
         clauses = c.get("clauses", [])
         if is_finding:
             rules_text = "; ".join(
-                f"{cl['clause_id']} ({cl['text'].split('.')[0]})" for cl in clauses
+                f"{cl['clause_id']} ({_first_sentence(cl['text'])})" for cl in clauses
             )
             rationale = (
                 ". ".join(r[0].upper() + r[1:] for r in case["reasons"])

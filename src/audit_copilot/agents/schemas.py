@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 RiskLevel = Literal["low", "medium", "high"]
 
@@ -64,3 +64,25 @@ class Finding(BaseModel):
 
     def txn_refs(self) -> list[str]:
         return [c.ref for c in self.citations if c.kind == "transaction"]
+
+
+ReviewChoice = Literal["approve", "edit", "reject"]
+CaseStatus = Literal["auto_accepted", "awaiting_review", "approved", "edited", "rejected"]
+
+
+class ReviewDecision(BaseModel):
+    """An auditor's decision on a finding that paused for review."""
+
+    decision: ReviewChoice
+    reviewer: str = Field(min_length=1, max_length=100)
+    comment: str = Field(default="", max_length=2_000)
+    finding: Finding | None = Field(default=None, description="the corrected finding, for edit")
+    reviewed_at: str | None = None
+
+    @model_validator(mode="after")
+    def _edit_needs_finding(self) -> ReviewDecision:
+        if self.decision == "edit" and self.finding is None:
+            raise ValueError("an edit must include the corrected finding")
+        if self.decision != "edit" and self.finding is not None:
+            raise ValueError("only an edit may include a finding")
+        return self
