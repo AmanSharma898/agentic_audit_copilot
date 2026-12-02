@@ -128,15 +128,16 @@ def self_approvals(tx: pd.DataFrame, vendors: pd.DataFrame) -> list[Flag]:
     flags = []
     for r in bad.itertuples():
         after = _outside_hours(r.approved_at)
-        when = f" outside business hours ({r.approved_at:%a %H:%M}, {config.AFTER_HOURS_CLAUSE})"
+        when = f", approved outside business hours ({r.approved_at:%a %H:%M})"
         flags.append(
             Flag(
                 rule="self_approval",
                 txn_ids=(r.txn_id,),
                 clause=config.CLAUSES["self_approval"],
                 severity="high",
-                reason=f"{r.requester_id} approved their own {r.txn_type} of "
-                f"{_eur(r.amount_eur)}" + (when if after else ""),
+                reason=f"segregation of duties: {r.requester_id} requested a payment of "
+                f"{_eur(r.amount_eur)} ({r.txn_type}) and approved it themselves"
+                + (when if after else ""),
             )
         )
     return flags
@@ -170,7 +171,7 @@ def expense_over_cap(tx: pd.DataFrame, vendors: pd.DataFrame) -> list[Flag]:
         per_unit = r.amount_eur / units
         if per_unit <= cap:
             continue
-        unit = "per night" if r.expense_category == "hotel" else "per claim"
+        unit = {"hotel": "per night", "taxi": "per ride"}.get(r.expense_category, "per claim")
         flags.append(
             Flag(
                 rule="expense_over_cap",

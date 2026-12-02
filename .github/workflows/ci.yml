@@ -36,11 +36,16 @@ jobs:
           audit-copilot generate --out data
           audit-copilot screen --db data/audit.db --evaluate --min-recall 1.0 | tee screening-report.txt
 
+      - name: Agents on the planted cases (offline fake model)
+        run: audit-copilot investigate --db data/audit.db --rules-only --evaluate | tee agent-report.txt
+
       - name: Upload screening results
         if: matrix.python-version == '3.12'
         uses: actions/upload-artifact@v4
         with:
-          name: screening-results
+          name: audit-results
           path: |
             screening-report.txt
+            agent-report.txt
             data/screening/
+            data/findings/

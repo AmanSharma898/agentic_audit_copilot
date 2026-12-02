@@ -53,6 +53,70 @@ def _screen(args: argparse.Namespace) -> int:
     return 0
 
 
+def _investigate(args: argparse.Namespace) -> int:
+    from audit_copilot.agents.cases import build_cases
+    from audit_copilot.agents.runner import evaluate_findings, investigate
+    from audit_copilot.graph import Deps
+    from audit_copilot.llm import make_llm
+    from audit_copilot.rag import PolicyIndex
+    from audit_copilot.tools.sql import TransactionStore
+
+    ds = load_sqlite(args.db)
+    cases = build_cases(screen(ds.transactions, ds.vendors, contamination=args.contamination))
+    if args.case:
+        cases = [c for c in cases if c.case_id in set(args.case)]
+    if args.limit:
+        cases = cases[: args.limit]
+    if args.rules_only:
+        cases = [c for c in cases if c.rules != ["anomaly"]]
+
+    embedder = None
+    if args.llm == "azure" and args.azure_embeddings:
+        from audit_copilot.rag.embeddings import AzureOpenAIEmbedder
+
+        embedder = AzureOpenAIEmbedder()
+    deps = Deps(
+        llm=make_llm(args.llm),
+        store=TransactionStore.open(args.db),
+        index=PolicyIndex.from_folder(args.policies, embedder),
+    )
+    print(f"Investigating {len(cases)} cases with the {deps.llm.name} model...")
+    results = investigate(cases, deps)
+
+    out = Path(args.out) if args.out else Path(args.db).with_name("findings")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "findings.json").write_text(
+        json.dumps([r.to_dict() for r in results], indent=2, default=str), encoding="utf-8"
+    )
+
+    print(f"\n{'case':<10}{'red flag':<24}{'risk':<8}{'clauses':<18}{'ok':<4}review")
+    for r in results:
+        f = r.finding
+        print(
+            f"{r.case.case_id:<10}{(f.red_flag if f else '-'):<24}"
+            f"{(f.risk_level if f and f.is_finding else 'none'):<8}"
+            f"{(','.join(f.clause_refs()) if f else '-'):<18}"
+            f"{'yes' if r.accepted else 'NO':<4}"
+            f"{'; '.join(r.review_reasons) if r.needs_review else '-'}"
+        )
+    print(f"\nWrote {out / 'findings.json'}")
+
+    if args.evaluate:
+        m = evaluate_findings(results, ds.ground_truth)
+        (out / "agent_metrics.json").write_text(json.dumps(m, indent=2), encoding="utf-8")
+        print(
+            f"\nPlanted cases with the correct clause: {m['correct_policy']:.0%} "
+            f"({m['planted_covered']}/{m['planted_cases']} investigated)\n"
+            f"Findings with valid citations:        {m['citation_validity']:.0%}\n"
+            f"Sent to human review:                 {m['sent_to_review']}/"
+            f"{m['cases_investigated']}\n"
+            f"Tokens:                               {m['tokens']:,}"
+        )
+        for miss in m["misses"]:
+            print(f"  - {miss}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="audit-copilot")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -72,6 +136,20 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--evaluate", action="store_true", help="score against ground truth")
     s.add_argument("--min-recall", type=float, default=None, help="fail below this recall")
     s.set_defaults(func=_screen)
+
+    i = sub.add_parser("investigate", help="screen, then let the agents investigate each case")
+    i.add_argument("--db", default="data/audit.db")
+    i.add_argument("--llm", choices=["fake", "azure"], default="fake")
+    i.add_argument("--azure-embeddings", action="store_true",
+                   help="use Azure OpenAI embeddings for policy search (default: local TF-IDF)")
+    i.add_argument("--policies", default=None, help="policy folder (default: ./policies)")
+    i.add_argument("--out", default=None, help="output folder (default: next to the db)")
+    i.add_argument("--contamination", type=float, default=0.01)
+    i.add_argument("--case", action="append", help="only this case ID (repeatable)")
+    i.add_argument("--limit", type=int, default=None, help="only the first N cases")
+    i.add_argument("--rules-only", action="store_true", help="skip anomaly-only cases")
+    i.add_argument("--evaluate", action="store_true", help="score against ground truth")
+    i.set_defaults(func=_investigate)
 
     args = parser.parse_args(argv)
     return args.func(args)

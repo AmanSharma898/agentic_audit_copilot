@@ -91,7 +91,7 @@ def test_self_approval_mentions_after_hours():
     flags = rules.self_approvals(t, VENDORS)
     assert len(flags) == 1
     assert flags[0].clause == "PAY-3.1"
-    assert "PAY-3.2" in flags[0].reason
+    assert "outside business hours" in flags[0].reason
 
 
 def test_round_amount_high_risk_only_when_both():
