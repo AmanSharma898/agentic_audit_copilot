@@ -13,19 +13,27 @@ TABLES = ("employees", "vendors", "transactions", "ground_truth")
 _DATETIME_COLS = {"transactions": ["booked_at", "approved_at"]}
 
 
+def write_tables(ds: Dataset, con: sqlite3.Connection) -> None:
+    for name in TABLES:
+        df = getattr(ds, name).copy()
+        for col in _DATETIME_COLS.get(name, []):
+            df[col] = df[col].dt.strftime("%Y-%m-%dT%H:%M:%S")
+        df.to_sql(name, con, index=False)
+    con.execute("CREATE INDEX idx_tx_vendor ON transactions(vendor_id)")
+    con.execute("CREATE INDEX idx_tx_requester ON transactions(requester_id)")
+    con.commit()
+
+
 def save_sqlite(ds: Dataset, path: str | Path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         path.unlink()
-    with sqlite3.connect(path) as con:
-        for name in TABLES:
-            df = getattr(ds, name).copy()
-            for col in _DATETIME_COLS.get(name, []):
-                df[col] = df[col].dt.strftime("%Y-%m-%dT%H:%M:%S")
-            df.to_sql(name, con, index=False)
-        con.execute("CREATE INDEX idx_tx_vendor ON transactions(vendor_id)")
-        con.execute("CREATE INDEX idx_tx_requester ON transactions(requester_id)")
+    con = sqlite3.connect(path)
+    try:
+        write_tables(ds, con)
+    finally:
+        con.close()
     return path
 
 
