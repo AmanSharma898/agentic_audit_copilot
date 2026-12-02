@@ -11,7 +11,7 @@ All data is synthetic. The company, **Nordwind Industrietechnik GmbH**, and its 
 | 1. Skeleton | Data generator with planted red flags, policies, screening rules + anomaly model, CI | ✅ done |
 | 2. Agents | LangGraph supervisor, investigator, policy RAG, assessor, guardrails, fake-LLM tests | ✅ done |
 | 3. Review and reports | Interrupt and resume, FastAPI endpoints, PDF report, decision log | ✅ done |
-| 4. Evaluation | Ground-truth metrics and the LLM Eval Agent regression suite in CI | ✅ this release |
+| 4. Evaluation | Ground-truth metrics and a regression gate in CI | ✅ this release |
 | 5. Azure | Docker image, Bicep, deploy pipeline, Application Insights dashboard | planned |
 
 ## How it works
