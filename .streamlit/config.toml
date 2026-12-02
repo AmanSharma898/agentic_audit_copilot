@@ -1,0 +1,11 @@
+# Used when running `streamlit run src/audit_copilot/ui/app.py` from the repository root;
+# `audit-copilot ui` passes the same settings on the command line.
+[theme]
+base = "light"
+primaryColor = "#257de0"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

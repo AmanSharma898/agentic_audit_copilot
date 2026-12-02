@@ -112,6 +112,51 @@ pytest
 ruff check .
 ```
 
+## User interface (Streamlit)
+
+```bash
+pip install -e ".[ui]"
+audit-copilot ui               # opens http://localhost:8501
+```
+
+The UI runs on the same service as the API, so audits started in one show up in the other. On first start it offers to generate demo data.
+
+| Page | What you can do |
+|---|---|
+| Overview | Headline numbers, flagged transactions by red flag, findings by risk, case outcomes, spend per month with the months that have findings highlighted |
+| Run audit | Start an audit (all cases, rule-based only, or the first N) and see past audits; regenerate the demo data |
+| Review queue | Read each paused finding with its rationale, policy clauses, transactions, the investigator's facts and the agents' steps; approve, edit or reject it |
+| Findings & report | All cases with their status; download the report as PDF or Markdown (a draft while reviews are open) |
+| Decision log | Integrity check, every step filtered by case or actor, tokens by agent, and the full record of any entry |
+| Evaluation | Run the evaluation on chosen seeds and see the regression gate, metrics per seed and misses |
+
+Pages can be linked directly, e.g. `http://localhost:8501/?page=Review%20queue`.
+
+### Online demo (Streamlit Community Cloud)
+
+`streamlit_app.py` at the repository root runs the UI in demo mode: on first start it generates the synthetic company and runs one audit, so the app opens with findings waiting for review. The sidebar has **Reset demo** to start again, and the review queue has a clearly labelled shortcut that approves the remaining findings (each approval still logged under the reviewer's name), to reach the final report quickly. Streamlit Community Cloud installs `requirements.txt`; deploy with repository `AmanSharma898/agentic_audit_copilot` and main file `streamlit_app.py`. It uses the offline demo model unless Azure OpenAI settings are added as secrets:
+
+```toml
+AUDIT_LLM = "azure"
+AZURE_OPENAI_ENDPOINT = "https://<resource>.openai.azure.com/"
+AZURE_OPENAI_API_KEY = "..."
+AZURE_OPENAI_DEPLOYMENT = "gpt-4o-mini"
+```
+
+Run the same thing locally with `streamlit run streamlit_app.py`.
+
+![Overview](docs/screenshots/overview.png)
+
+![Review queue](docs/screenshots/review.png)
+
+<details><summary>Decision log and evaluation</summary>
+
+![Decision log](docs/screenshots/decision-log.png)
+
+![Evaluation](docs/screenshots/evaluation.png)
+
+</details>
+
 ## API
 
 ```bash
@@ -158,6 +203,7 @@ src/audit_copilot/
   report/          report builder, Markdown and PDF renderers
   decision_log.py  hash-chained decision log
   evals/           multi-seed evaluation, regression gate, JSONL export
+  ui/              Streamlit app and charts
   cli.py
 policies/          three fictional internal policies (PAY, PROC, TE)
 evals/baseline.json  expected findings and gates for the regression check

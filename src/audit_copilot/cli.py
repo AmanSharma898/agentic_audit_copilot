@@ -180,6 +180,27 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ui(args: argparse.Namespace) -> int:
+    import os
+    import subprocess
+
+    try:
+        import streamlit  # noqa: F401
+    except ImportError:
+        print('The UI needs Streamlit: pip install -e ".[ui]"')
+        return 1
+    os.environ.setdefault("AUDIT_DB", args.db)
+    os.environ.setdefault("AUDIT_STATE_DIR", args.state)
+    os.environ.setdefault("AUDIT_LLM", args.llm)
+    app = Path(__file__).resolve().parent / "ui" / "app.py"
+    cmd = [sys.executable, "-m", "streamlit", "run", str(app), "--server.port", str(args.port),
+           "--theme.base", "light", "--theme.primaryColor", "#257de0",
+           "--client.toolbarMode", "minimal", "--browser.gatherUsageStats", "false"]
+    if args.headless:
+        cmd += ["--server.headless", "true"]
+    return subprocess.call(cmd)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="audit-copilot")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -237,6 +258,14 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8000)
     v.set_defaults(func=_serve)
+
+    u = sub.add_parser("ui", help="open the Streamlit UI")
+    u.add_argument("--db", default="data/audit.db")
+    u.add_argument("--state", default="data/state")
+    u.add_argument("--llm", choices=["fake", "azure"], default="fake")
+    u.add_argument("--port", type=int, default=8501)
+    u.add_argument("--headless", action="store_true", help="do not open a browser")
+    u.set_defaults(func=_ui)
 
     args = parser.parse_args(argv)
     return args.func(args)

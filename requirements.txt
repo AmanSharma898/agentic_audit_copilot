@@ -1,0 +1,14 @@
+# Dependencies for the Streamlit app on Streamlit Community Cloud (streamlit_app.py).
+# Local development uses pyproject.toml: pip install -e ".[dev,ui]"
+pandas>=2.1
+numpy>=1.26
+scikit-learn>=1.4
+faker>=24
+pydantic>=2.6
+langgraph>=1.0
+langgraph-checkpoint-sqlite>=2.0
+openai>=1.40
+rank-bm25>=0.2.2
+jinja2>=3.1
+fpdf2>=2.7.8
+streamlit>=1.50
