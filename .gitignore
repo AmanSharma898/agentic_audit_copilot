@@ -10,4 +10,4 @@ build/
 dist/
 
 # Generated data: always reproducible with `audit-copilot generate`
-data/
+/data/
