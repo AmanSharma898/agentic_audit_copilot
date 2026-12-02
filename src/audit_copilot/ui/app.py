@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import threading
 from collections import Counter
 from pathlib import Path
 
@@ -29,6 +31,10 @@ STATE = os.environ.get("AUDIT_STATE_DIR", "data/state")
 LLM = os.environ.get("AUDIT_LLM", "fake")
 EVAL_DIR = Path(os.environ.get("AUDIT_EVAL_DIR", "eval-results"))
 BASELINE = Path(os.environ.get("AUDIT_BASELINE", "evals/baseline.json"))
+DEMO = os.environ.get("AUDIT_DEMO", "").lower() in ("1", "true", "yes")
+DEMO_SEED = int(os.environ.get("AUDIT_DEMO_SEED", "42"))
+MODEL_LABELS = {"fake": "offline demo model", "azure-openai": "Azure OpenAI",
+                "scripted": "scripted test model"}
 PAGES = ["Overview", "Run audit", "Review queue", "Findings & report", "Decision log",
          "Evaluation"]
 RISK_BADGE = {"high": ("#dc3c3d", "#ffffff"), "medium": ("#f18a59", "#ffffff"),
@@ -87,8 +93,33 @@ def generate_data(seed: int, invoices: int, expenses: int) -> None:
     load_data.clear()
 
 
+def model_label(name: str) -> str:
+    return MODEL_LABELS.get(name, name)
+
+
+@st.cache_resource
+def demo_lock() -> threading.Lock:  # one setup at a time, across all visitors
+    return threading.Lock()
+
+
+def setup_demo() -> None:
+    """A fresh demo: the synthetic company and one audit with findings waiting for review."""
+    get_service.clear()  # close the old service before its files go
+    shutil.rmtree(STATE, ignore_errors=True)
+    generate_data(DEMO_SEED, 1_500, 900)
+    get_service(DB, STATE, LLM).start_audit()
+
+
 # ---------------------------------------------------------------- first run
 
+
+if not Path(DB).exists() and DEMO:
+    with demo_lock():
+        if not Path(DB).exists():
+            with st.spinner("Setting up the demo: generating a synthetic company and running "
+                            "an audit. This takes a few seconds..."):
+                setup_demo()
+    st.rerun()
 
 if not Path(DB).exists():
     st.title("🔎 Agentic Audit Copilot")
@@ -110,6 +141,9 @@ if "pending_run_id" in st.session_state:  # set by "Start audit" before the sele
 # ---------------------------------------------------------------- sidebar
 
 st.sidebar.title("🔎 Audit Copilot")
+if DEMO:
+    st.sidebar.info(f"**Demo** · synthetic company · {model_label(svc.llm.name)}"
+                    + (" (production uses Azure OpenAI)" if svc.llm.name == "fake" else ""))
 if "page" not in st.session_state:  # deep link: ?page=Review%20queue
     wanted = st.query_params.get("page")
     st.session_state["page"] = wanted if wanted in PAGES else PAGES[0]
@@ -125,7 +159,16 @@ if audits:
 else:
     st.sidebar.info("No audit yet: start one under **Run audit**.")
 st.sidebar.divider()
-st.sidebar.caption(f"Model: **{svc.llm.name}**  \nData: `{DB}`  \nAll data is synthetic.")
+st.sidebar.caption(f"Model: **{model_label(svc.llm.name)}**  \nData: `{DB}`  \n"
+                   "All data is synthetic.")
+if DEMO and st.sidebar.button("Reset demo", key="reset_demo",
+                              help="Start again from a fresh company and audit"):
+    with demo_lock(), st.spinner("Resetting the demo..."):
+        setup_demo()
+    for key in ("run_id", "review_choice", "log_seq", "log_case"):
+        st.session_state.pop(key, None)
+    st.session_state["flash"] = "Demo reset: a fresh audit is waiting for review."
+    st.rerun()
 
 
 # ---------------------------------------------------------------- pages
@@ -272,6 +315,8 @@ def page_review() -> None:
             min_value=0.0, max_value=1.0, format="%.2f")})
 
     by_id = {r["review_id"]: r for r in reviews}
+    if st.session_state.get("review_choice") not in by_id:  # reviewed, or another audit
+        st.session_state.pop("review_choice", None)
     choice = st.selectbox(
         "Case to review", list(by_id),
         format_func=lambda rid: f"{by_id[rid]['case_id']} · {flag_label(by_id[rid]['red_flag'])}",
@@ -376,6 +421,32 @@ def page_review() -> None:
         st.session_state["flash"] = f"{case_id}: {STATUS_LABELS.get(out['status'], out['status'])}."
         st.rerun()
 
+    if DEMO and len(reviews) > 1:
+        with st.expander(f"Demo shortcut: approve the other {len(reviews) - 1} findings"):
+            st.caption("In a real audit every finding is decided one by one. This shortcut only "
+                       "gets a demo to the final report quickly; each approval is still logged "
+                       "under your name. Findings that failed the citation guardrail are left "
+                       "for you to edit or reject.")
+            if st.button("Approve the rest", key="bulk_approve"):
+                if not reviewer.strip():
+                    st.error("Enter your name above first.")
+                    return
+                done = skipped = 0
+                for rid in by_id:
+                    if rid == choice:
+                        continue
+                    try:
+                        svc.submit_review(rid, ReviewDecision(
+                            decision="approve", reviewer=reviewer.strip(),
+                            comment="approved with the demo shortcut"))
+                        done += 1
+                    except ServiceError:
+                        skipped += 1
+                st.session_state["flash"] = (f"Approved {done} findings"
+                                             + (f"; {skipped} left for you" if skipped else "")
+                                             + f". {case_id} is still open.")
+                st.rerun()
+
 
 def page_report() -> None:
     st.header("Findings & report")
@@ -470,7 +541,10 @@ def page_log() -> None:
         "Actor": e["actor"], "Action": e["action"], "Summary": _summary(e),
     } for e in entries])
     a, b, c = st.columns([2, 2, 1])
-    case = a.selectbox("Case", ["all"] + sorted({x for x in df.Case if x}), key="log_case")
+    case_opts = ["all"] + sorted({x for x in df.Case if x})
+    if st.session_state.get("log_case") not in case_opts:
+        st.session_state.pop("log_case", None)
+    case = a.selectbox("Case", case_opts, key="log_case")
     kinds = b.multiselect("Actor", ["agent", "system", "reviewer", "ui"],
                           default=["agent", "system", "reviewer", "ui"], key="log_kind")
     hide_calls = c.toggle("Hide model calls", value=True, key="log_hide")
@@ -493,6 +567,8 @@ def page_log() -> None:
                         width="stretch", theme=None)
 
     if not view.empty:
+        if st.session_state.get("log_seq") not in set(view["#"]):
+            st.session_state.pop("log_seq", None)
         seq = st.selectbox("Entry details", view["#"].tolist(), key="log_seq")
         entry = next(e for e in entries if e["seq"] == seq)
         st.caption(f"hash {entry['hash'][:16]}… · previous {entry['prev_hash'][:16]}…")

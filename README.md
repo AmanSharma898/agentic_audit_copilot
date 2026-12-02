@@ -132,6 +132,19 @@ The UI runs on the same service as the API, so audits started in one show up in 
 
 Pages can be linked directly, e.g. `http://localhost:8501/?page=Review%20queue`.
 
+### Online demo (Streamlit Community Cloud)
+
+`streamlit_app.py` at the repository root runs the UI in demo mode: on first start it generates the synthetic company and runs one audit, so the app opens with findings waiting for review. The sidebar has **Reset demo** to start again, and the review queue has a clearly labelled shortcut that approves the remaining findings (each approval still logged under the reviewer's name), to reach the final report quickly. Streamlit Community Cloud installs `requirements.txt`; deploy with repository `AmanSharma898/agentic_audit_copilot` and main file `streamlit_app.py`. It uses the offline demo model unless Azure OpenAI settings are added as secrets:
+
+```toml
+AUDIT_LLM = "azure"
+AZURE_OPENAI_ENDPOINT = "https://<resource>.openai.azure.com/"
+AZURE_OPENAI_API_KEY = "..."
+AZURE_OPENAI_DEPLOYMENT = "gpt-4o-mini"
+```
+
+Run the same thing locally with `streamlit run streamlit_app.py`.
+
 ![Overview](docs/screenshots/overview.png)
 
 ![Review queue](docs/screenshots/review.png)

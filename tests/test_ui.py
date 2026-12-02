@@ -101,3 +101,38 @@ def test_decision_log_and_evaluation_pages(app):
     assert any("Regression gate passed" in s.value or "seed 5" in s.value for s in app.success) \
         or app.warning  # seed 5 is not in the baseline, so it is checked on thresholds only
     assert [m.label for m in app.metric][0] == "Screening recall"
+
+
+@pytest.fixture()
+def demo(tmp_path, monkeypatch):
+    for key, value in {
+        "AUDIT_DB": tmp_path / "data" / "audit.db", "AUDIT_STATE_DIR": tmp_path / "state",
+        "AUDIT_EVAL_DIR": tmp_path / "eval", "AUDIT_BASELINE": ROOT / "evals" / "baseline.json",
+        "AUDIT_POLICY_DIR": ROOT / "policies", "AUDIT_LLM": "fake", "AUDIT_DEMO": "1",
+    }.items():
+        monkeypatch.setenv(key, str(value))
+    at = AppTest.from_file(APP, default_timeout=180).run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def test_demo_mode_sets_itself_up_with_an_audit_waiting(demo):
+    assert demo.header[0].value == "Overview"
+    assert "Demo" in demo.sidebar.info[0].value
+    assert "offline demo model" in demo.sidebar.info[0].value
+    go(demo, "Review queue")
+    assert "wait for an auditor" in demo.markdown[0].value or demo.dataframe
+
+
+def test_demo_shortcut_then_reset(demo):
+    go(demo, "Review queue")
+    demo.text_input(key="reviewer").input("A. Sharma")
+    demo.button(key="bulk_approve").click().run()
+    assert not demo.exception
+    assert any("still open" in m.value for m in demo.success)
+    assert demo.dataframe[0].value.shape[0] == 1  # only the open case is left
+
+    demo.sidebar.button(key="reset_demo").click().run()
+    assert not demo.exception
+    go(demo, "Review queue")
+    assert demo.dataframe[0].value.shape[0] > 1  # a fresh audit, every case open again
