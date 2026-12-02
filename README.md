@@ -92,7 +92,7 @@ The fake model shows the pipeline and guardrails work; the real quality test of 
 
 The baseline also lists the expected finding (red flag and clause) for every planted case on every seed. CI fails if any seed drops below a gate, or if any planted case is no longer reported with its expected clause, so a prompt, model or rule change that misses a case is stopped before deployment. After a deliberate change, run `audit-copilot eval --update-baseline` and review the diff.
 
-Each run writes `eval_report.md`, `eval_metrics.json` and `eval_cases.jsonl`. The JSONL file has one line per case, with `input`, `actual_output`, `expected_output`, `retrieval_context`, `scores` and `metadata`: the field names LLM evaluation tools use, so the LLM Eval Agent can track the same cases. The manual workflow **Evaluate with Azure OpenAI** runs the same gate against the real model once the Azure secrets are set.
+Each run writes `eval_report.md`, `eval_metrics.json` and `eval_cases.jsonl`. The JSONL file has one line per case, with `input`, `actual_output`, `expected_output`, `retrieval_context`, `scores` and `metadata`: the field names LLM evaluation tools use, so a tool such as DeepEval or Ragas can score the same cases. The manual workflow **Evaluate with Azure OpenAI** runs the same gate against the real model once the Azure secrets are set.
 
 Current result with the offline fake model, seeds 7, 42 and 2026: every gated metric at 100% and no false alarms. Building the suite found two bugs, both fixed here: the generator rounded tiny invoices up to the same amount, faking duplicate payments, and the split-invoice rule counted two copies of one invoice as a split.
 

@@ -2,7 +2,7 @@
 
 ``eval_cases.jsonl`` uses the field names common to LLM evaluation tools (``input``,
 ``actual_output``, ``expected_output``, ``retrieval_context``), one line per investigated case,
-so the LLM Eval Agent (or DeepEval, Ragas and similar) can score and track the same cases.
+so evaluation tools such as DeepEval or Ragas can score and track the same cases.
 """
 
 from __future__ import annotations
