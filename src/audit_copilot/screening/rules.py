@@ -37,6 +37,8 @@ def split_invoices(tx: pd.DataFrame, vendors: pd.DataFrame) -> list[Flag]:
     limit = config.TEAM_LEAD_LIMIT
     band = _invoices(tx)
     band = band[(band.amount_eur >= config.SPLIT_BAND_SHARE * limit) & (band.amount_eur < limit)]
+    # A split produces different invoices; the same invoice number twice is a duplicate.
+    band = band.sort_values("booked_at").drop_duplicates(["vendor_id", "invoice_no"])
     flags: list[Flag] = []
     window = pd.Timedelta(days=config.SPLIT_WINDOW_DAYS)
     for (vendor, requester), g in band.sort_values("booked_at").groupby(

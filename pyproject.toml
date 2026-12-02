@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentic-audit-copilot"
-version = "0.3.0"
+version = "0.4.0"
 description = "LangGraph multi-agent audit copilot: flags suspicious transactions, justifies them against internal policies, writes cited audit reports."
 readme = "README.md"
 requires-python = ">=3.11"

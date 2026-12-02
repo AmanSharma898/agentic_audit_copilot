@@ -1,0 +1,325 @@
+{
+  "description": "Regression baseline for audit-copilot eval. Review changes before committing: every planted case must keep its expected clause.",
+  "llm": "fake",
+  "config": {
+    "seeds": [
+      7,
+      42,
+      2026
+    ],
+    "n_invoices": 1500,
+    "n_expenses": 900,
+    "cases_per_flag": 3,
+    "include_anomalies": true,
+    "contamination": 0.01,
+    "price_in_eur_per_1m": 0.0,
+    "price_out_eur_per_1m": 0.0
+  },
+  "thresholds": {
+    "screening_recall": {
+      "min": 1.0
+    },
+    "correct_policy": {
+      "min": 1.0
+    },
+    "red_flag_accuracy": {
+      "min": 1.0
+    },
+    "planted_confirmed": {
+      "min": 1.0
+    },
+    "citation_validity": {
+      "min": 1.0
+    },
+    "review_routing": {
+      "min": 1.0
+    },
+    "false_alarm_rate": {
+      "max": 0.1
+    }
+  },
+  "token_tolerance": 0.25,
+  "tokens_per_audit": {
+    "7": 230212,
+    "42": 219775,
+    "2026": 227875
+  },
+  "expected_findings": {
+    "7": [
+      {
+        "planted_case": "C001",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C002",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C003",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C004",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C005",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C006",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C007",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C008",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C009",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C010",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C011",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C012",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C013",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C014",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C015",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C016",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.2"
+      },
+      {
+        "planted_case": "C017",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.1"
+      },
+      {
+        "planted_case": "C018",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.2"
+      }
+    ],
+    "42": [
+      {
+        "planted_case": "C001",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C002",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C003",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C004",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C005",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C006",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C007",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C008",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C009",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C010",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C011",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C012",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C013",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C014",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C015",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C016",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.2"
+      },
+      {
+        "planted_case": "C017",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.1"
+      },
+      {
+        "planted_case": "C018",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.2"
+      }
+    ],
+    "2026": [
+      {
+        "planted_case": "C001",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C002",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C003",
+        "red_flag": "split_invoice",
+        "clause": "PROC-4.2"
+      },
+      {
+        "planted_case": "C004",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C005",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C006",
+        "red_flag": "duplicate_payment",
+        "clause": "PAY-4.1"
+      },
+      {
+        "planted_case": "C007",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C008",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C009",
+        "red_flag": "unknown_vendor",
+        "clause": "PROC-2.1"
+      },
+      {
+        "planted_case": "C010",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C011",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C012",
+        "red_flag": "self_approval",
+        "clause": "PAY-3.1"
+      },
+      {
+        "planted_case": "C013",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C014",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C015",
+        "red_flag": "round_amount_high_risk",
+        "clause": "PAY-5.2"
+      },
+      {
+        "planted_case": "C016",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.2"
+      },
+      {
+        "planted_case": "C017",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.1"
+      },
+      {
+        "planted_case": "C018",
+        "red_flag": "expense_over_cap",
+        "clause": "TE-3.2"
+      }
+    ]
+  }
+}

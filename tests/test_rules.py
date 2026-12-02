@@ -50,6 +50,15 @@ def test_split_invoice_not_flagged_when_far_apart_or_other_requester():
     assert rules.split_invoices(t, VENDORS) == []
 
 
+def test_same_invoice_twice_is_not_a_split():
+    t = tx(
+        {"booked_at": "2026-03-02 10:00", "amount_eur": 4_800.0, "invoice_no": "INV-7"},
+        {"booked_at": "2026-03-05 11:00", "amount_eur": 4_800.0, "invoice_no": "INV-7"},
+    )
+    assert rules.split_invoices(t, VENDORS) == []
+    assert len(rules.duplicate_payments(t, VENDORS)) == 1
+
+
 def test_duplicate_payment_same_invoice_number():
     t = tx(
         {"booked_at": "2026-05-04 09:00", "amount_eur": 1_234.56, "invoice_no": "INV-9"},

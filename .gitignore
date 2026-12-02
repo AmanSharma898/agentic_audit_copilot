@@ -11,3 +11,4 @@ dist/
 
 # Generated data: always reproducible with `audit-copilot generate`
 /data/
+eval-results/

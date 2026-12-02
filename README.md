@@ -10,8 +10,8 @@ All data is synthetic. The company, **Nordwind Industrietechnik GmbH**, and its 
 |---|---|---|
 | 1. Skeleton | Data generator with planted red flags, policies, screening rules + anomaly model, CI | ✅ done |
 | 2. Agents | LangGraph supervisor, investigator, policy RAG, assessor, guardrails, fake-LLM tests | ✅ done |
-| 3. Review and reports | Interrupt and resume, FastAPI endpoints, PDF report, decision log | ✅ this release |
-| 4. Evaluation | Ground-truth metrics and a regression gate in CI | planned |
+| 3. Review and reports | Interrupt and resume, FastAPI endpoints, PDF report, decision log | ✅ done |
+| 4. Evaluation | Ground-truth metrics and a regression gate in CI | ✅ this release |
 | 5. Azure | Docker image, Bicep, deploy pipeline, Application Insights dashboard | planned |
 
 ## How it works
@@ -75,6 +75,27 @@ Agents:     41 cases investigated; 18/18 planted cases cite the correct clause;
 
 The fake model shows the pipeline and guardrails work; the real quality test of the agents is with Azure OpenAI and the evaluation suite in milestone 4.
 
+## Evaluation
+
+`audit-copilot eval` runs the whole pipeline on several seeds. Each seed is a fresh synthetic company with its own 18 planted cases. The run is scored against the ground truth and checked against the committed baseline in `evals/baseline.json`:
+
+| Metric | Meaning | Gate |
+|---|---|---|
+| Screening recall | planted cases that screening flags | 100% |
+| Correct policy | planted cases whose finding cites the planted clause | 100% |
+| Red flag accuracy | planted cases with the right red flag | 100% |
+| Planted confirmed | planted cases reported as findings, not cleared | 100% |
+| Citation validity | findings whose every cited clause and transaction exists | 100% |
+| Review routing | high-risk or guardrail-rejected findings sent to a human | 100% |
+| False alarm rate | cases never planted that are reported as findings | at most 10% |
+| Tokens, seconds, euros per audit | cost and speed (euros with `--price-in`/`--price-out`) | warning at +25% tokens |
+
+The baseline also lists the expected finding (red flag and clause) for every planted case on every seed. CI fails if any seed drops below a gate, or if any planted case is no longer reported with its expected clause, so a prompt, model or rule change that misses a case is stopped before deployment. After a deliberate change, run `audit-copilot eval --update-baseline` and review the diff.
+
+Each run writes `eval_report.md`, `eval_metrics.json` and `eval_cases.jsonl`. The JSONL file has one line per case, with `input`, `actual_output`, `expected_output`, `retrieval_context`, `scores` and `metadata`: the field names LLM evaluation tools use, so a tool such as DeepEval or Ragas can score the same cases. The manual workflow **Evaluate with Azure OpenAI** runs the same gate against the real model once the Azure secrets are set.
+
+Current result with the offline fake model, seeds 7, 42 and 2026: every gated metric at 100% and no false alarms. Building the suite found two bugs, both fixed here: the generator rounded tiny invoices up to the same amount, faking duplicate payments, and the split-invoice rule counted two copies of one invoice as a split.
+
 ## Quick start
 
 ```bash
@@ -85,6 +106,7 @@ audit-copilot generate --out data            # synthetic data -> data/audit.db +
 audit-copilot screen --db data/audit.db --evaluate
 audit-copilot investigate --db data/audit.db --evaluate             # offline fake model
 audit-copilot investigate --db data/audit.db --llm azure --limit 5  # needs .env with Azure
+audit-copilot eval                                                  # 3 seeds vs the baseline
 
 pytest
 ruff check .
@@ -135,14 +157,16 @@ src/audit_copilot/
   api/             FastAPI app
   report/          report builder, Markdown and PDF renderers
   decision_log.py  hash-chained decision log
+  evals/           multi-seed evaluation, regression gate, JSONL export
   cli.py
 policies/          three fictional internal policies (PAY, PROC, TE)
+evals/baseline.json  expected findings and gates for the regression check
 tests/
 .github/workflows/ci.yml
 ```
 
-Later milestones add `evals/` and `infra/`.
+Milestone 5 adds `infra/` and the Dockerfile.
 
 ## Kurzfassung (Deutsch)
 
-Multi-Agenten-System (LangGraph, RAG), das verdächtige Transaktionen erkennt, anhand interner Richtlinien begründet und prüffertige Berichte mit Quellenangaben erstellt. Meilenstein 1 enthält einen Generator für synthetische Buchungsdaten mit eingebauten Auffälligkeiten (gesplittete Rechnungen, Doppelzahlungen, unbekannte Lieferanten, Selbstfreigaben, runde Beträge in Hochrisikoländer, Spesen über dem Limit), drei fiktive Richtlinien sowie ein Screening aus Regeln und Isolation Forest. Meilenstein 2 ergänzt die Agenten (LangGraph): Supervisor, Ermittler mit SQL-Tools, Richtlinien-Agent mit hybrider Suche (RAG) und Prüfer, der begründete Feststellungen mit Quellen schreibt. Guardrails maskieren personenbezogene Daten, entfernen Prompt-Injection und lassen nur Feststellungen zu, deren Quellen tatsächlich existieren. Im Betrieb wird Azure OpenAI genutzt. Meilenstein 3 ergänzt die menschliche Prüfung: Feststellungen mit hohem Risiko oder geringer Sicherheit pausieren, bis eine Prüferin oder ein Prüfer sie freigibt, ändert oder verwirft. Dazu kommen eine REST-API (FastAPI), ein prüffertiger Bericht als PDF und Markdown sowie ein manipulationssicheres Entscheidungsprotokoll.
+Multi-Agenten-System (LangGraph, RAG), das verdächtige Transaktionen erkennt, anhand interner Richtlinien begründet und prüffertige Berichte mit Quellenangaben erstellt. Meilenstein 1 enthält einen Generator für synthetische Buchungsdaten mit eingebauten Auffälligkeiten (gesplittete Rechnungen, Doppelzahlungen, unbekannte Lieferanten, Selbstfreigaben, runde Beträge in Hochrisikoländer, Spesen über dem Limit), drei fiktive Richtlinien sowie ein Screening aus Regeln und Isolation Forest. Meilenstein 2 ergänzt die Agenten (LangGraph): Supervisor, Ermittler mit SQL-Tools, Richtlinien-Agent mit hybrider Suche (RAG) und Prüfer, der begründete Feststellungen mit Quellen schreibt. Guardrails maskieren personenbezogene Daten, entfernen Prompt-Injection und lassen nur Feststellungen zu, deren Quellen tatsächlich existieren. Im Betrieb wird Azure OpenAI genutzt. Meilenstein 3 ergänzt die menschliche Prüfung: Feststellungen mit hohem Risiko oder geringer Sicherheit pausieren, bis eine Prüferin oder ein Prüfer sie freigibt, ändert oder verwirft. Dazu kommen eine REST-API (FastAPI), ein prüffertiger Bericht als PDF und Markdown sowie ein manipulationssicheres Entscheidungsprotokoll. Meilenstein 4 ergänzt die Evaluation: Auf mehreren synthetischen Datensätzen werden Erkennungsrate, korrekte Richtlinie, gültige Quellen, Weiterleitung an Menschen, Fehlalarme sowie Tokens und Laufzeit gemessen; eine Regressionsprüfung in CI verhindert, dass eine Änderung an Prompt, Modell oder Regeln einen Fall übersieht.

@@ -117,6 +117,57 @@ def _investigate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _eval(args: argparse.Namespace) -> int:
+    from audit_copilot.evals import (
+        EvalConfig,
+        check,
+        load_baseline,
+        make_baseline,
+        run_eval,
+        save_baseline,
+        write_jsonl,
+        write_markdown,
+    )
+    from audit_copilot.llm import make_llm
+    from audit_copilot.rag import PolicyIndex
+
+    cfg = EvalConfig(
+        seeds=args.seeds,
+        n_invoices=args.invoices,
+        n_expenses=args.expenses,
+        cases_per_flag=args.cases_per_flag,
+        include_anomalies=not args.rules_only,
+        price_in_eur_per_1m=args.price_in,
+        price_out_eur_per_1m=args.price_out,
+    )
+    llm = make_llm(args.llm)
+    print(f"Evaluating the {llm.name} model on seeds {', '.join(map(str, cfg.seeds))}...")
+    result = run_eval(llm, PolicyIndex.from_folder(args.policies), cfg)
+
+    gate = None
+    if args.update_baseline:
+        save_baseline(make_baseline(result), args.baseline)
+        print(f"Baseline written to {args.baseline}; review the diff before committing.")
+    elif Path(args.baseline).exists():
+        gate = check(result, load_baseline(args.baseline))
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    payload = result.to_dict()
+    if gate is not None:
+        payload["gate"] = gate.to_dict()
+    (out / "eval_metrics.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    n = write_jsonl(result, out / "eval_cases.jsonl")
+    print()
+    print(write_markdown(result, gate, out / "eval_report.md"))
+    print(f"Wrote {out / 'eval_metrics.json'}, {out / 'eval_report.md'} and {n} cases to "
+          f"{out / 'eval_cases.jsonl'}")
+    if gate is not None and not gate.passed:
+        print(f"\nRegression gate FAILED ({len(gate.failures)} problem(s))")
+        return 1
+    return 0
+
+
 def _serve(args: argparse.Namespace) -> int:
     import os
 
@@ -162,6 +213,22 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--rules-only", action="store_true", help="skip anomaly-only cases")
     i.add_argument("--evaluate", action="store_true", help="score against ground truth")
     i.set_defaults(func=_investigate)
+
+    e = sub.add_parser("eval", help="evaluate the pipeline on several seeds against the baseline")
+    e.add_argument("--seeds", type=int, nargs="+", default=[7, 42, 2026])
+    e.add_argument("--llm", choices=["fake", "azure"], default="fake")
+    e.add_argument("--policies", default=None)
+    e.add_argument("--invoices", type=int, default=1_500)
+    e.add_argument("--expenses", type=int, default=900)
+    e.add_argument("--cases-per-flag", type=int, default=3)
+    e.add_argument("--rules-only", action="store_true", help="skip anomaly-only cases")
+    e.add_argument("--baseline", default="evals/baseline.json")
+    e.add_argument("--update-baseline", action="store_true",
+                   help="write this run as the new baseline instead of checking against it")
+    e.add_argument("--out", default="eval-results")
+    e.add_argument("--price-in", type=float, default=0.0, help="EUR per 1M prompt tokens")
+    e.add_argument("--price-out", type=float, default=0.0, help="EUR per 1M answer tokens")
+    e.set_defaults(func=_eval)
 
     v = sub.add_parser("serve", help="run the API (docs at /docs)")
     v.add_argument("--db", default="data/audit.db")

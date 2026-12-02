@@ -28,13 +28,20 @@ class CaseResult:
     def accepted(self) -> bool:
         return bool(self.guardrail and self.guardrail["passed"])
 
+    def _usage(self, key: str) -> int:
+        return sum(e.get("usage", {}).get(key, 0) for e in self.trace)
+
+    @property
+    def prompt_tokens(self) -> int:
+        return self._usage("prompt_tokens")
+
+    @property
+    def completion_tokens(self) -> int:
+        return self._usage("completion_tokens")
+
     @property
     def tokens(self) -> int:
-        return sum(
-            e.get("usage", {}).get("prompt_tokens", 0)
-            + e.get("usage", {}).get("completion_tokens", 0)
-            for e in self.trace
-        )
+        return self.prompt_tokens + self.completion_tokens
 
     def to_dict(self) -> dict[str, Any]:
         return {
