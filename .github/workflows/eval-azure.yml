@@ -1,0 +1,50 @@
+name: Evaluate with Azure OpenAI
+
+# Run by hand (Actions tab -> "Evaluate with Azure OpenAI" -> Run workflow) once the Azure
+# account exists. Needs repository secrets AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY and
+# AZURE_OPENAI_DEPLOYMENT. Checks the real model against the same thresholds and expected
+# findings as CI; token use is compared only with a baseline made by the same model.
+
+on:
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: "Seeds to evaluate (space separated)"
+        default: "42"
+      price_in:
+        description: "EUR per 1M prompt tokens (for the cost estimate; 0 to skip)"
+        default: "0"
+      price_out:
+        description: "EUR per 1M answer tokens"
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    env:
+      AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_DEPLOYMENT: ${{ secrets.AZURE_OPENAI_DEPLOYMENT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e .
+      - name: Evaluate
+        run: >
+          audit-copilot eval --llm azure --seeds ${{ inputs.seeds }}
+          --price-in ${{ inputs.price_in }} --price-out ${{ inputs.price_out }}
+          --baseline evals/baseline.json --out eval-results
+      - name: Summary
+        if: always()
+        run: cat eval-results/eval_report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: azure-eval-results
+          path: eval-results/

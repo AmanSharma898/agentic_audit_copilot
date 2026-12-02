@@ -166,8 +166,10 @@ class _Builder:
 
     def _invoice_amount(self, category: str) -> float:
         median = VENDOR_CATEGORIES[category]
-        amount = float(np.clip(self.rng.lognormal(np.log(median), 0.75), 40.0, 60_000.0))
-        amount = round(amount, 2)
+        amount = float(self.rng.lognormal(np.log(median), 0.75))
+        if amount < 40.0:  # redraw small amounts instead of clipping them to one value,
+            amount = float(self.rng.uniform(40.0, 100.0))  # which would fake duplicates
+        amount = round(min(amount, 60_000.0), 2)
         if amount % config.ROUND_AMOUNT_UNIT == 0:  # keep round sums for planted cases only
             amount += 0.37
         return amount
