@@ -30,7 +30,7 @@ def build_features(tx: pd.DataFrame) -> pd.DataFrame:
             "log_amount": np.log1p(tx.amount_eur),
             "amount_vs_peer_median": np.log((tx.amount_eur + 1) / (peer_median + 1)),
             "approval_hour": tx.approved_at.dt.hour,
-            "approval_weekend": (tx.approved_at.dt.weekday >= 5).astype(int),
+            "approval_weekend": (tx.approved_at.dt.day_of_week >= 5).astype(int),
             "approval_delay_hours": delay.clip(lower=0),
             "log_vendor_frequency": np.log1p(vendor_freq),
             "is_round_100": (tx.amount_eur % 100 == 0).astype(int),

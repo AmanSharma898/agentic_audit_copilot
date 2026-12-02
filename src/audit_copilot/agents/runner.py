@@ -21,6 +21,8 @@ class CaseResult:
     review_reasons: list[str]
     security_flags: list[str]
     trace: list[dict[str, Any]] = field(repr=False)
+    status: str = "auto_accepted"
+    review: dict[str, Any] | None = None
 
     @property
     def accepted(self) -> bool:
@@ -42,28 +44,36 @@ class CaseResult:
             "needs_review": self.needs_review,
             "review_reasons": self.review_reasons,
             "security_flags": self.security_flags,
+            "status": self.status,
+            "review": self.review,
             "tokens": self.tokens,
             "trace": self.trace,
         }
 
 
+def result_from_state(state: dict[str, Any]) -> CaseResult:
+    return CaseResult(
+        case=Case.model_validate(state["case"]),
+        finding=Finding.model_validate(state["finding"]) if state.get("finding") else None,
+        guardrail=state.get("guardrail"),
+        needs_review=state.get("needs_review", True),
+        review_reasons=state.get("review_reasons", []),
+        security_flags=state.get("security_flags", []),
+        trace=state.get("trace", []),
+        status=state.get("status", "awaiting_review"),
+        review=state.get("review"),
+    )
+
+
 def investigate(cases: Iterable[Case], deps: Deps) -> list[CaseResult]:
-    graph = build_graph(deps)
-    results = []
-    for case in cases:
-        state = graph.invoke({"case": case.model_dump()}, config={"recursion_limit": 60})
-        results.append(
-            CaseResult(
-                case=Case.model_validate(state["case"]),
-                finding=Finding.model_validate(state["finding"]) if state.get("finding") else None,
-                guardrail=state.get("guardrail"),
-                needs_review=state.get("needs_review", True),
-                review_reasons=state.get("review_reasons", []),
-                security_flags=state.get("security_flags", []),
-                trace=state.get("trace", []),
-            )
+    """Run every case to the end without pausing (no human review step)."""
+    graph = build_graph(deps, human_review=False)
+    return [
+        result_from_state(
+            graph.invoke({"case": case.model_dump()}, config={"recursion_limit": 60})
         )
-    return results
+        for case in cases
+    ]
 
 
 def evaluate_findings(results: list[CaseResult], ground_truth: pd.DataFrame) -> dict[str, Any]:

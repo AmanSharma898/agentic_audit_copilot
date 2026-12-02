@@ -43,8 +43,9 @@ def test_happy_path_order(cases, store, index):
     [r] = investigate([_rule_case(cases, "unknown_vendor")], _deps(FakeLLM(), store, index))
     assert _nodes(r) == [
         "prepare", "supervisor", "investigator", "supervisor", "policy", "supervisor",
-        "assessor", "guardrails", "supervisor", "finish",
+        "assessor", "guardrails", "supervisor", "finish", "finalize",
     ]
+    assert r.status == "awaiting_review"  # high risk; no review step in this mode
     inv = next(e for e in r.trace if e["node"] == "investigator")
     assert {c["tool"] for c in inv["tool_calls"]} >= {"get_vendor", "get_employee"}
     assert any("not in the vendor master data" in f for f in

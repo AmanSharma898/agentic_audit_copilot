@@ -2,11 +2,14 @@
 
     prepare -> supervisor -> investigator | policy | assessor -> ... -> finish
                                               assessor -> guardrails -> supervisor
+    finish -> human_review (pauses until an auditor decides) -> finalize
+    finish -> finalize                         (when no review is needed)
 
 The supervisor is an LLM that proposes the next step; code enforces the hard rules (no finding
 without facts and clauses, a failed guardrail goes back to the assessor at most twice, a step
-budget). Human review itself (pause and resume) is added in milestone 3; here every result is
-marked with whether it needs review and why.
+budget). ``finish`` decides whether a human must review the case; ``human_review`` then pauses
+the graph with a LangGraph interrupt, and the checkpointer keeps the paused case until an
+auditor approves, edits or rejects it, even across restarts.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 
 from audit_copilot.agents import prompts
 from audit_copilot.agents.runtime import render_input, run_agent
@@ -25,6 +29,7 @@ from audit_copilot.agents.schemas import (
     Finding,
     InvestigationNotes,
     PolicyMatch,
+    ReviewDecision,
     RouteDecision,
 )
 from audit_copilot.guardrails.input import (
@@ -60,6 +65,8 @@ class CaseState(TypedDict, total=False):
     steps: int
     needs_review: bool
     review_reasons: list[str]
+    review: dict[str, Any] | None
+    status: str
     security_flags: Annotated[list[str], operator.add]
     trace: Annotated[list[dict[str, Any]], operator.add]
 
@@ -80,7 +87,13 @@ def _usage(run) -> dict[str, int]:
             "completion_tokens": run.usage.completion_tokens}
 
 
-def build_graph(deps: Deps, *, checkpointer=None):
+def build_graph(deps: Deps, *, checkpointer=None, human_review: bool = True):
+    """Compile the case graph. With ``human_review`` (needs a checkpointer), cases that need
+    review pause until resumed with ``Command(resume=ReviewDecision)``; without it they end
+    with status ``awaiting_review``."""
+    if human_review and checkpointer is None:
+        raise ValueError("human review needs a checkpointer to keep paused cases")
+
     # ---------------- nodes ----------------
 
     def prepare(state: CaseState) -> dict:
@@ -268,6 +281,43 @@ def build_graph(deps: Deps, *, checkpointer=None):
             "trace": _event("finish", t0, needs_review=bool(reasons), reasons=reasons),
         }
 
+    def review(state: CaseState) -> dict:
+        payload = {
+            "case_id": state["case"]["case_id"],
+            "finding": state.get("finding"),
+            "guardrail": state.get("guardrail"),
+            "review_reasons": state.get("review_reasons", []),
+            "security_flags": state.get("security_flags", []),
+        }
+        decision = ReviewDecision.model_validate(interrupt(payload))
+        t0 = time.perf_counter()
+        update: dict[str, Any] = {"review": decision.model_dump(mode="json")}
+        extra: dict[str, Any] = {}
+        if decision.decision == "edit":
+            report = check_finding(
+                decision.finding,  # type: ignore[arg-type]
+                case=Case.model_validate(state["case"]),
+                index=deps.index,
+                store=deps.store,
+            )
+            update["finding"] = decision.finding.model_dump()  # type: ignore[union-attr]
+            update["guardrail"] = report.to_dict()
+            extra = {"edited_guardrail_passed": report.passed}
+        update["trace"] = _event("human_review", t0, reviewer=decision.reviewer,
+                                 decision=decision.decision, comment=decision.comment, **extra)
+        return update
+
+    def finalize(state: CaseState) -> dict:
+        t0 = time.perf_counter()
+        r = state.get("review")
+        if r:
+            status = {"approve": "approved", "edit": "edited", "reject": "rejected"}[r["decision"]]
+        elif state.get("needs_review"):
+            status = "awaiting_review"
+        else:
+            status = "auto_accepted"
+        return {"status": status, "trace": _event("finalize", t0, status=status)}
+
     # ---------------- wiring ----------------
 
     g = StateGraph(CaseState)
@@ -279,8 +329,11 @@ def build_graph(deps: Deps, *, checkpointer=None):
         ("assessor", assessor),
         ("guardrails", guardrails),
         ("finish", finish),
+        ("finalize", finalize),
     ):
         g.add_node(name, fn)
+    if human_review:
+        g.add_node("human_review", review)
     g.add_edge(START, "prepare")
     g.add_edge("prepare", "supervisor")
     g.add_conditional_edges(
@@ -293,7 +346,16 @@ def build_graph(deps: Deps, *, checkpointer=None):
     g.add_edge("policy", "supervisor")
     g.add_edge("assessor", "guardrails")
     g.add_edge("guardrails", "supervisor")
-    g.add_edge("finish", END)
+    if human_review:
+        g.add_conditional_edges(
+            "finish",
+            lambda s: "human_review" if s.get("needs_review") else "finalize",
+            {"human_review": "human_review", "finalize": "finalize"},
+        )
+        g.add_edge("human_review", "finalize")
+    else:
+        g.add_edge("finish", "finalize")
+    g.add_edge("finalize", END)
     return g.compile(checkpointer=checkpointer)
 
 
