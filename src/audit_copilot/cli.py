@@ -1,4 +1,4 @@
-"""Command line: ``audit-copilot generate`` and ``audit-copilot screen``."""
+"""Command line: generate, screen, investigate, eval, serve, ui and databricks upload."""
 
 from __future__ import annotations
 
@@ -61,8 +61,21 @@ def _investigate(args: argparse.Namespace) -> int:
     from audit_copilot.rag import PolicyIndex
     from audit_copilot.tools.sql import TransactionStore
 
-    ds = load_sqlite(args.db)
-    cases = build_cases(screen(ds.transactions, ds.vendors, contamination=args.contamination))
+    if args.source == "databricks":
+        from audit_copilot.databricks.source import DatabricksSource
+
+        source = DatabricksSource()
+        print(f"Reading screening results and data from {source.describe()}...")
+        cases = build_cases(source.screening())
+        store = source.store
+        ground_truth = source.ground_truth() if args.evaluate else None
+        default_out = Path("data/findings")
+    else:
+        ds = load_sqlite(args.db)
+        cases = build_cases(screen(ds.transactions, ds.vendors, contamination=args.contamination))
+        store = TransactionStore.open(args.db)
+        ground_truth = ds.ground_truth
+        default_out = Path(args.db).with_name("findings")
     if args.case:
         cases = [c for c in cases if c.case_id in set(args.case)]
     if args.limit:
@@ -77,13 +90,13 @@ def _investigate(args: argparse.Namespace) -> int:
         embedder = AzureOpenAIEmbedder()
     deps = Deps(
         llm=make_llm(args.llm),
-        store=TransactionStore.open(args.db),
+        store=store,
         index=PolicyIndex.from_folder(args.policies, embedder),
     )
     print(f"Investigating {len(cases)} cases with the {deps.llm.name} model...")
     results = investigate(cases, deps)
 
-    out = Path(args.out) if args.out else Path(args.db).with_name("findings")
+    out = Path(args.out) if args.out else default_out
     out.mkdir(parents=True, exist_ok=True)
     (out / "findings.json").write_text(
         json.dumps([r.to_dict() for r in results], indent=2, default=str), encoding="utf-8"
@@ -102,7 +115,7 @@ def _investigate(args: argparse.Namespace) -> int:
     print(f"\nWrote {out / 'findings.json'}")
 
     if args.evaluate:
-        m = evaluate_findings(results, ds.ground_truth)
+        m = evaluate_findings(results, ground_truth)
         (out / "agent_metrics.json").write_text(json.dumps(m, indent=2), encoding="utf-8")
         print(
             f"\nPlanted cases with the correct clause: {m['correct_policy']:.0%} "
@@ -174,6 +187,7 @@ def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     os.environ.setdefault("AUDIT_DB", args.db)
+    os.environ.setdefault("AUDIT_SOURCE", args.source)
     os.environ.setdefault("AUDIT_STATE_DIR", args.state)
     os.environ.setdefault("AUDIT_LLM", args.llm)
     uvicorn.run("audit_copilot.api.main:app", host=args.host, port=args.port)
@@ -190,6 +204,7 @@ def _ui(args: argparse.Namespace) -> int:
         print('The UI needs Streamlit: pip install -e ".[ui]"')
         return 1
     os.environ.setdefault("AUDIT_DB", args.db)
+    os.environ.setdefault("AUDIT_SOURCE", args.source)
     os.environ.setdefault("AUDIT_STATE_DIR", args.state)
     os.environ.setdefault("AUDIT_LLM", args.llm)
     app = Path(__file__).resolve().parent / "ui" / "app.py"
@@ -199,6 +214,17 @@ def _ui(args: argparse.Namespace) -> int:
     if args.headless:
         cmd += ["--server.headless", "true"]
     return subprocess.call(cmd)
+
+
+def _databricks_upload(args: argparse.Namespace) -> int:
+    from audit_copilot.databricks.upload import upload_dataset
+
+    paths = upload_dataset(args.data)
+    for p in paths:
+        print(f"Uploaded {p}")
+    print("Next: run the job `audit_copilot_pipeline` (databricks bundle run) or the notebooks "
+          "in databricks/notebooks/ in order.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -223,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
 
     i = sub.add_parser("investigate", help="screen, then let the agents investigate each case")
     i.add_argument("--db", default="data/audit.db")
+    i.add_argument("--source", choices=["local", "databricks"], default="local",
+                   help="local SQLite + pandas screening, or the Databricks gold tables")
     i.add_argument("--llm", choices=["fake", "azure"], default="fake")
     i.add_argument("--azure-embeddings", action="store_true",
                    help="use Azure OpenAI embeddings for policy search (default: local TF-IDF)")
@@ -253,11 +281,18 @@ def main(argv: list[str] | None = None) -> int:
 
     v = sub.add_parser("serve", help="run the API (docs at /docs)")
     v.add_argument("--db", default="data/audit.db")
+    v.add_argument("--source", choices=["local", "databricks"], default="local")
     v.add_argument("--state", default="data/state", help="folder for runs, checkpoints, log")
     v.add_argument("--llm", choices=["fake", "azure"], default="fake")
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8000)
     v.set_defaults(func=_serve)
+
+    d = sub.add_parser("databricks", help="Databricks: upload the generated CSVs to the volume")
+    dsub = d.add_subparsers(dest="databricks_command", required=True)
+    du = dsub.add_parser("upload", help="upload data/*.csv to the Unity Catalog volume")
+    du.add_argument("--data", default="data", help="folder written by `audit-copilot generate`")
+    du.set_defaults(func=_databricks_upload)
 
     u = sub.add_parser("ui", help="open the Streamlit UI")
     u.add_argument("--db", default="data/audit.db")

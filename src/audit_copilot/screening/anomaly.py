@@ -40,13 +40,17 @@ def build_features(tx: pd.DataFrame) -> pd.DataFrame:
     )[list(FEATURES)]
 
 
-def anomaly_scores(
+def fit_anomaly_model(
     tx: pd.DataFrame, *, contamination: float = 0.01, seed: int = 0
-) -> pd.DataFrame:
-    """Return ``txn_id``, ``anomaly_score`` (higher = stranger) and ``is_anomaly``."""
+) -> tuple[IsolationForest, pd.DataFrame]:
+    """Fit the Isolation Forest; returns the model and its feature matrix."""
     X = build_features(tx)
     model = IsolationForest(n_estimators=300, contamination=contamination, random_state=seed)
     model.fit(X)
+    return model, X
+
+
+def score_frame(tx: pd.DataFrame, model: IsolationForest, X: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(
         {
             "txn_id": tx.txn_id.to_numpy(),
@@ -54,3 +58,11 @@ def anomaly_scores(
             "is_anomaly": model.predict(X) == -1,
         }
     )
+
+
+def anomaly_scores(
+    tx: pd.DataFrame, *, contamination: float = 0.01, seed: int = 0
+) -> pd.DataFrame:
+    """Return ``txn_id``, ``anomaly_score`` (higher = stranger) and ``is_anomaly``."""
+    model, X = fit_anomaly_model(tx, contamination=contamination, seed=seed)
+    return score_frame(tx, model, X)

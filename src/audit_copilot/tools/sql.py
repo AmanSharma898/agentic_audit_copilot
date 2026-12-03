@@ -1,12 +1,17 @@
-"""Read-only access to the transaction store, with the investigator's tools on top."""
+"""Read-only access to the transaction store, with the investigator's tools on top.
+
+The store runs the same SQL on SQLite (local) or Databricks (a SQL warehouse or a Spark
+session); see ``audit_copilot.data.backends``. On Databricks it reads the cleaned silver
+tables of the medallion pipeline.
+"""
 
 from __future__ import annotations
 
 import sqlite3
-import threading
 from pathlib import Path
 from typing import Any
 
+from audit_copilot.data.backends import SparkBackend, SqlBackend, SqliteBackend
 from audit_copilot.data.generator import Dataset
 from audit_copilot.data.store import write_tables
 from audit_copilot.llm.base import ToolSpec
@@ -17,43 +22,67 @@ TX_COLUMNS = (
     "txn_id, txn_type, booked_at, amount_eur, vendor_id, vendor_name, vendor_country, "
     "invoice_no, requester_id, approver_id, approved_at, expense_category, nights, description"
 )
+LOCAL_TABLES = {"transactions": "transactions", "vendors": "vendors", "employees": "employees"}
 
 
 class TransactionStore:
-    def __init__(self, con: sqlite3.Connection) -> None:
-        self.con = con
-        self.con.row_factory = sqlite3.Row
-        self._lock = threading.Lock()  # the API serves requests from several threads
+    def __init__(self, backend: SqlBackend, tables: dict[str, str] | None = None) -> None:
+        self.backend = backend
+        t = {**LOCAL_TABLES, **(tables or {})}
+        self.t_tx, self.t_vendors, self.t_employees = (
+            t["transactions"], t["vendors"], t["employees"]
+        )
 
     @classmethod
     def open(cls, path: str | Path) -> TransactionStore:
         uri = f"file:{Path(path).resolve()}?mode=ro"
-        return cls(sqlite3.connect(uri, uri=True, check_same_thread=False))
+        return cls(SqliteBackend(sqlite3.connect(uri, uri=True, check_same_thread=False)))
 
     @classmethod
     def from_dataset(cls, ds: Dataset) -> TransactionStore:
         con = sqlite3.connect(":memory:", check_same_thread=False)
         write_tables(ds, con)
-        return cls(con)
+        return cls(SqliteBackend(con))
 
-    def _rows(self, sql: str, params: list[Any] | tuple = ()) -> list[dict[str, Any]]:
-        with self._lock:
-            return [dict(r) for r in self.con.execute(sql, params).fetchall()]
+    @classmethod
+    def databricks(cls, settings=None, backend: SqlBackend | None = None) -> TransactionStore:
+        """The silver tables in Unity Catalog, through a SQL warehouse by default."""
+        from audit_copilot.data.backends import DatabricksSqlBackend
+        from audit_copilot.databricks.settings import DatabricksSettings
+
+        s = settings or DatabricksSettings.from_env()
+        return cls(backend or DatabricksSqlBackend(), s.store_tables())
+
+    @classmethod
+    def spark(cls, spark, settings=None) -> TransactionStore:
+        """The silver tables through a Spark session (notebooks, local tests)."""
+        from audit_copilot.databricks.settings import DatabricksSettings
+
+        s = settings or DatabricksSettings.from_env()
+        return cls(SparkBackend(spark), s.store_tables())
+
+    def _rows(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        return self.backend.rows(sql, params)
 
     # ----- lookups used by code -----
 
     def get_transactions(self, txn_ids: list[str]) -> list[dict[str, Any]]:
         if not txn_ids:
             return []
-        marks = ",".join("?" * len(txn_ids))
+        params = {f"t{i}": t for i, t in enumerate(txn_ids)}
+        marks = ", ".join(f":{k}" for k in params)
         return self._rows(
-            f"SELECT {TX_COLUMNS} FROM transactions WHERE txn_id IN ({marks}) ORDER BY booked_at",
-            list(txn_ids),
+            f"SELECT {TX_COLUMNS} FROM {self.t_tx} WHERE txn_id IN ({marks}) "
+            "ORDER BY booked_at",
+            params,
         )
 
     def period(self) -> tuple[str, str]:
-        r = self._rows("SELECT MIN(booked_at) AS a, MAX(booked_at) AS b FROM transactions")[0]
+        r = self._rows(f"SELECT MIN(booked_at) AS a, MAX(booked_at) AS b FROM {self.t_tx}")[0]
         return (r["a"] or "")[:10], (r["b"] or "")[:10]
+
+    def count_transactions(self) -> int:
+        return int(self._rows(f"SELECT COUNT(*) AS n FROM {self.t_tx}")[0]["n"])
 
     def existing_txn_ids(self, txn_ids: list[str]) -> set[str]:
         return {r["txn_id"] for r in self.get_transactions(list(set(txn_ids)))}
@@ -72,7 +101,8 @@ class TransactionStore:
         max_amount: float | None = None,
         limit: int = 20,
     ) -> dict[str, Any]:
-        where, params = [], []
+        where: list[str] = []
+        params: dict[str, Any] = {}
         for col, val in (
             ("vendor_id", vendor_id),
             ("requester_id", requester_id),
@@ -80,32 +110,33 @@ class TransactionStore:
             ("txn_type", txn_type),
         ):
             if val:
-                where.append(f"{col} = ?")
-                params.append(val)
+                where.append(f"{col} = :{col}")
+                params[col] = val
         if date_from:
-            where.append("booked_at >= ?")
-            params.append(date_from)
+            where.append("booked_at >= :date_from")
+            params["date_from"] = date_from
         if date_to:
-            where.append("booked_at <= ?")
-            params.append(date_to + "T23:59:59" if len(date_to) == 10 else date_to)
+            where.append("booked_at <= :date_to")
+            params["date_to"] = date_to + "T23:59:59" if len(date_to) == 10 else date_to
         if min_amount is not None:
-            where.append("amount_eur >= ?")
-            params.append(float(min_amount))
+            where.append("amount_eur >= :min_amount")
+            params["min_amount"] = float(min_amount)
         if max_amount is not None:
-            where.append("amount_eur <= ?")
-            params.append(float(max_amount))
+            where.append("amount_eur <= :max_amount")
+            params["max_amount"] = float(max_amount)
         if not where:
             raise ValueError("give at least one filter")
         clause = " AND ".join(where)
         stats = self._rows(
             f"SELECT COUNT(*) AS n, COALESCE(SUM(amount_eur), 0) AS total "
-            f"FROM transactions WHERE {clause}",
+            f"FROM {self.t_tx} WHERE {clause}",
             params,
         )[0]
         limit = max(1, min(int(limit), MAX_ROWS))
         rows = self._rows(
-            f"SELECT {TX_COLUMNS} FROM transactions WHERE {clause} ORDER BY booked_at LIMIT ?",
-            [*params, limit],
+            f"SELECT {TX_COLUMNS} FROM {self.t_tx} WHERE {clause} ORDER BY booked_at "
+            f"LIMIT {limit}",
+            params,
         )
         return {
             "total_matching": stats["n"],
@@ -115,11 +146,12 @@ class TransactionStore:
         }
 
     def get_vendor(self, vendor_id: str) -> dict[str, Any]:
-        rows = self._rows("SELECT * FROM vendors WHERE vendor_id = ?", [vendor_id])
+        p = {"v": vendor_id}
+        rows = self._rows(f"SELECT * FROM {self.t_vendors} WHERE vendor_id = :v", p)
         stats = self._rows(
             "SELECT COUNT(*) AS n, COALESCE(SUM(amount_eur), 0) AS total, MIN(booked_at) AS first, "
-            "MAX(booked_at) AS last FROM transactions WHERE vendor_id = ?",
-            [vendor_id],
+            f"MAX(booked_at) AS last FROM {self.t_tx} WHERE vendor_id = :v",
+            p,
         )[0]
         activity = {
             "transactions": stats["n"],
@@ -132,7 +164,8 @@ class TransactionStore:
         return {**rows[0], "in_master_data": True, "activity": activity}
 
     def get_employee(self, employee_id: str) -> dict[str, Any]:
-        rows = self._rows("SELECT * FROM employees WHERE employee_id = ?", [employee_id])
+        p = {"e": employee_id}
+        rows = self._rows(f"SELECT * FROM {self.t_employees} WHERE employee_id = :e", p)
         if not rows:
             return {"employee_id": employee_id, "found": False}
         emp = rows[0]
@@ -143,8 +176,8 @@ class TransactionStore:
             "SUM(CASE WHEN requester_id = :e THEN 1 ELSE 0 END) AS requested, "
             "SUM(CASE WHEN approver_id = :e THEN 1 ELSE 0 END) AS approved, "
             "SUM(CASE WHEN requester_id = :e AND approver_id = :e THEN 1 ELSE 0 END) AS self "
-            "FROM transactions",
-            {"e": employee_id},
+            f"FROM {self.t_tx}",
+            p,
         )[0]
         return {
             **emp,

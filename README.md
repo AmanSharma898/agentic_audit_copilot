@@ -11,7 +11,8 @@ All data is synthetic. The company, **Nordwind Industrietechnik GmbH**, and its 
 | 1. Skeleton | Data generator with planted red flags, policies, screening rules + anomaly model, CI | ✅ done |
 | 2. Agents | LangGraph supervisor, investigator, policy RAG, assessor, guardrails, fake-LLM tests | ✅ done |
 | 3. Review and reports | Interrupt and resume, FastAPI endpoints, PDF report, decision log | ✅ done |
-| 4. Evaluation | Ground-truth metrics and a regression gate in CI | ✅ this release |
+| 4. Evaluation | Ground-truth metrics and a regression gate in CI | ✅ done |
+| 4b. Databricks | Medallion pipeline (bronze, silver, gold), screening rules as Spark SQL, anomaly model in MLflow and Unity Catalog, agents reading from Databricks | ✅ this release |
 | 5. Azure | Docker image, Bicep, deploy pipeline, Application Insights dashboard | planned |
 
 ## How it works
@@ -95,6 +96,55 @@ The baseline also lists the expected finding (red flag and clause) for every pla
 Each run writes `eval_report.md`, `eval_metrics.json` and `eval_cases.jsonl`. The JSONL file has one line per case, with `input`, `actual_output`, `expected_output`, `retrieval_context`, `scores` and `metadata`: the field names LLM evaluation tools use, so a tool such as DeepEval or Ragas can score the same cases. The manual workflow **Evaluate with Azure OpenAI** runs the same gate against the real model once the Azure secrets are set.
 
 Current result with the offline fake model, seeds 7, 42 and 2026: every gated metric at 100% and no false alarms. Building the suite found two bugs, both fixed here: the generator rounded tiny invoices up to the same amount, faking duplicate payments, and the split-invoice rule counted two copies of one invoice as a split.
+
+## Databricks
+
+The data and screening layer also runs on Databricks. Raw files land in a Unity Catalog volume and are refined in three Delta layers; the agents then read the cleaned tables from Databricks.
+
+```mermaid
+flowchart LR
+    V[CSV files<br/>Unity Catalog volume] --> B[bronze_*<br/>raw, unchanged]
+    B --> S[silver_*<br/>typed, deduplicated,<br/>IBANs masked]
+    S --> F[gold_flags<br/>6 rules as Spark SQL,<br/>clause per flag]
+    S --> M[MLflow run<br/>Isolation Forest,<br/>registered in Unity Catalog]
+    M --> A[gold_anomaly_scores]
+    F --> C[cases]
+    A --> C
+    S -->|SQL tools| I[investigator agent]
+    C --> I
+```
+
+| Layer | Tables | What happens |
+|---|---|---|
+| Bronze | `bronze_transactions`, `bronze_vendors`, `bronze_employees`, `bronze_ground_truth` | CSVs loaded unchanged, every column as text |
+| Silver | `silver_transactions`, `silver_vendors`, `silver_employees` | Types cast (timestamps without time zone), duplicates removed, IBANs reduced to `****1234` |
+| Gold | `gold_flags`, `gold_anomaly_scores` | The six rules as Spark SQL with the limits from `config.py`; the Isolation Forest logged with MLflow and registered as `<catalog>.<schema>.audit_anomaly_model` |
+
+**Same results as the local pipeline.** `tests/test_databricks.py` runs the real medallion code in a local Spark session with ANSI SQL on (as on Databricks) and checks that every flag (rule, transactions, clause, severity and reason text), every anomaly score, every case and every agent tool answer is identical to the SQLite/pandas version, that all planted rule cases are caught, and that no IBAN reaches silver. CI runs it in the `databricks-pipeline` job. Split invoices need sequential clustering, so Spark SQL narrows the invoices to the band just below the approval limit and the same Python function as locally clusters that small set.
+
+**Run it on Databricks Free Edition**
+
+```bash
+pip install -e ".[databricks]"
+audit-copilot generate --out data
+export DATABRICKS_HOST=https://<workspace>.cloud.databricks.com DATABRICKS_TOKEN=<token>
+audit-copilot databricks upload --data data     # creates workspace.audit and the raw volume
+
+databricks bundle deploy                         # Databricks CLI, uses databricks.yml
+databricks bundle run audit_copilot_pipeline     # setup -> bronze -> silver -> gold
+```
+
+Without the CLI: add the repository as a Git folder in the workspace and run the notebooks in `databricks/notebooks/` in order (`00_setup` to `05_explore`).
+
+**Let the agents read from Databricks.** Create (or use) a SQL warehouse, copy its HTTP path, then:
+
+```bash
+export DATABRICKS_HTTP_PATH=/sql/1.0/warehouses/<id>
+audit-copilot investigate --source databricks --limit 5 --evaluate
+audit-copilot serve --source databricks          # or AUDIT_SOURCE=databricks for the API
+```
+
+The investigator's SQL tools then query `silver_*` through the warehouse (`databricks-sql-connector`), and cases come from the gold tables. The same SQL runs on SQLite, a SQL warehouse or a Spark session (`data/backends.py`); it uses named parameters, which all three understand. Settings: `DATABRICKS_CATALOG` (default `workspace`), `DATABRICKS_SCHEMA` (`audit`), `DATABRICKS_VOLUME` (`raw`). The Streamlit UI still uses the local data.
 
 ## Quick start
 
@@ -204,9 +254,13 @@ src/audit_copilot/
   decision_log.py  hash-chained decision log
   evals/           multi-seed evaluation, regression gate, JSONL export
   ui/              Streamlit app and charts
+  databricks/      medallion pipeline, Unity Catalog settings, Databricks source, volume upload
+  data/backends.py the same SQL on SQLite, a Databricks SQL warehouse or Spark
   cli.py
 policies/          three fictional internal policies (PAY, PROC, TE)
 evals/baseline.json  expected findings and gates for the regression check
+databricks/notebooks/  Databricks notebooks: setup, bronze, silver, gold rules, anomaly model, explore
+databricks.yml         Databricks Asset Bundle: notebooks + job on serverless compute
 tests/
 .github/workflows/ci.yml
 ```
@@ -215,4 +269,4 @@ Milestone 5 adds `infra/` and the Dockerfile.
 
 ## Kurzfassung (Deutsch)
 
-Multi-Agenten-System (LangGraph, RAG), das verdächtige Transaktionen erkennt, anhand interner Richtlinien begründet und prüffertige Berichte mit Quellenangaben erstellt. Meilenstein 1 enthält einen Generator für synthetische Buchungsdaten mit eingebauten Auffälligkeiten (gesplittete Rechnungen, Doppelzahlungen, unbekannte Lieferanten, Selbstfreigaben, runde Beträge in Hochrisikoländer, Spesen über dem Limit), drei fiktive Richtlinien sowie ein Screening aus Regeln und Isolation Forest. Meilenstein 2 ergänzt die Agenten (LangGraph): Supervisor, Ermittler mit SQL-Tools, Richtlinien-Agent mit hybrider Suche (RAG) und Prüfer, der begründete Feststellungen mit Quellen schreibt. Guardrails maskieren personenbezogene Daten, entfernen Prompt-Injection und lassen nur Feststellungen zu, deren Quellen tatsächlich existieren. Im Betrieb wird Azure OpenAI genutzt. Meilenstein 3 ergänzt die menschliche Prüfung: Feststellungen mit hohem Risiko oder geringer Sicherheit pausieren, bis eine Prüferin oder ein Prüfer sie freigibt, ändert oder verwirft. Dazu kommen eine REST-API (FastAPI), ein prüffertiger Bericht als PDF und Markdown sowie ein manipulationssicheres Entscheidungsprotokoll. Meilenstein 4 ergänzt die Evaluation: Auf mehreren synthetischen Datensätzen werden Erkennungsrate, korrekte Richtlinie, gültige Quellen, Weiterleitung an Menschen, Fehlalarme sowie Tokens und Laufzeit gemessen; eine Regressionsprüfung in CI verhindert, dass eine Änderung an Prompt, Modell oder Regeln einen Fall übersieht.
+Multi-Agenten-System (LangGraph, RAG), das verdächtige Transaktionen erkennt, anhand interner Richtlinien begründet und prüffertige Berichte mit Quellenangaben erstellt. Meilenstein 1 enthält einen Generator für synthetische Buchungsdaten mit eingebauten Auffälligkeiten (gesplittete Rechnungen, Doppelzahlungen, unbekannte Lieferanten, Selbstfreigaben, runde Beträge in Hochrisikoländer, Spesen über dem Limit), drei fiktive Richtlinien sowie ein Screening aus Regeln und Isolation Forest. Meilenstein 2 ergänzt die Agenten (LangGraph): Supervisor, Ermittler mit SQL-Tools, Richtlinien-Agent mit hybrider Suche (RAG) und Prüfer, der begründete Feststellungen mit Quellen schreibt. Guardrails maskieren personenbezogene Daten, entfernen Prompt-Injection und lassen nur Feststellungen zu, deren Quellen tatsächlich existieren. Im Betrieb wird Azure OpenAI genutzt. Meilenstein 3 ergänzt die menschliche Prüfung: Feststellungen mit hohem Risiko oder geringer Sicherheit pausieren, bis eine Prüferin oder ein Prüfer sie freigibt, ändert oder verwirft. Dazu kommen eine REST-API (FastAPI), ein prüffertiger Bericht als PDF und Markdown sowie ein manipulationssicheres Entscheidungsprotokoll. Meilenstein 4 ergänzt die Evaluation: Auf mehreren synthetischen Datensätzen werden Erkennungsrate, korrekte Richtlinie, gültige Quellen, Weiterleitung an Menschen, Fehlalarme sowie Tokens und Laufzeit gemessen; eine Regressionsprüfung in CI verhindert, dass eine Änderung an Prompt, Modell oder Regeln einen Fall übersieht. Meilenstein 4b bringt die Daten- und Screening-Schicht auf Databricks: Rohdaten in einem Unity-Catalog-Volume, Bronze-, Silver- und Gold-Tabellen in Delta Lake, die sechs Prüfregeln als Spark SQL, das Anomalie-Modell mit MLflow versioniert und in Unity Catalog registriert; die Agenten lesen die bereinigten Tabellen über ein SQL Warehouse. Tests stellen sicher, dass Databricks und die lokale Version identische Ergebnisse liefern.

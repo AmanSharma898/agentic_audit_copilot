@@ -12,3 +12,9 @@ dist/
 # Generated data: always reproducible with `audit-copilot generate`
 /data/
 eval-results/
+
+# Databricks bundle state and local Spark files
+.databricks/
+spark-warehouse/
+metastore_db/
+derby.log

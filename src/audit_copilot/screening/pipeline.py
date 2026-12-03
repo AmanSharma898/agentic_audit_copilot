@@ -30,7 +30,12 @@ def screen(
 ) -> ScreeningResult:
     flags = run_rules(transactions, vendors)
     scores = anomaly_scores(transactions, contamination=contamination, seed=seed)
+    return combine(flags, scores)
 
+
+def combine(flags: list[Flag], scores: pd.DataFrame) -> ScreeningResult:
+    """Merge rule flags and anomaly scores into one candidate list. Used for local screening
+    and for screening results read back from the Databricks gold tables."""
     rows: dict[str, dict] = {}
     for f in flags:
         for txn_id in f.txn_ids:

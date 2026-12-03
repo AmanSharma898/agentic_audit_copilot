@@ -22,15 +22,13 @@ from langgraph.types import Command
 
 from audit_copilot.agents.cases import build_cases
 from audit_copilot.agents.schemas import Case, Finding, ReviewDecision
-from audit_copilot.data.store import load_sqlite
+from audit_copilot.data.source import AuditSource, LocalSource, source_from_env
 from audit_copilot.decision_log import DecisionLog
 from audit_copilot.graph import Deps, build_graph
 from audit_copilot.guardrails.output import check_finding
 from audit_copilot.llm.base import LLM
 from audit_copilot.llm.recording import RecordingLLM
 from audit_copilot.rag.index import PolicyIndex
-from audit_copilot.screening import screen
-from audit_copilot.tools.sql import TransactionStore
 
 AGENT_NODES = {"supervisor", "investigator", "policy", "assessor"}
 OPEN_STATUSES = {"awaiting_review"}
@@ -58,22 +56,26 @@ def split_review_id(review_id: str) -> tuple[str, str]:
 class AuditService:
     def __init__(
         self,
-        data_db: str | Path,
+        data_db: str | Path | None,
         state_dir: str | Path,
         llm: LLM,
         index: PolicyIndex,
         *,
         contamination: float = 0.01,
+        source: AuditSource | None = None,
     ) -> None:
-        self.data_db = Path(data_db)
-        if not self.data_db.exists():
-            raise FileNotFoundError(f"{self.data_db} not found; run `audit-copilot generate`")
+        # Data comes from the local SQLite file, or from Databricks when a source is given.
+        if source is None:
+            if data_db is None:
+                raise ValueError("give data_db or a source")
+            source = LocalSource(data_db)
+        self.source = source
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.llm = llm
         self.index = index
         self.contamination = contamination
-        self.store = TransactionStore.open(self.data_db)
+        self.store = source.store
         self.log = DecisionLog(self.state_dir / "decision_log.db")
         self._runs = self.state_dir / "runs.db"
         self.checkpointer = SqliteSaver(
@@ -105,10 +107,11 @@ class AuditService:
 
             embedder = AzureOpenAIEmbedder()
         return cls(
-            os.environ.get("AUDIT_DB", "data/audit.db"),
+            None,
             os.environ.get("AUDIT_STATE_DIR", "data/state"),
             make_llm(os.environ.get("AUDIT_LLM", "fake")),
             PolicyIndex.from_folder(os.environ.get("AUDIT_POLICY_DIR") or None, embedder),
+            source=source_from_env(),
         )
 
     # ------------------------------------------------------------------ storage
@@ -229,21 +232,20 @@ class AuditService:
             )
             con.commit()
         self.log.append(run_id, "system", "audit_started",
-                        {"llm": self.llm.name, "options": options, "data": str(self.data_db)})
+                        {"llm": self.llm.name, "options": options, "data": self.source.describe()})
         return self.get_audit(run_id)
 
     def run_audit(self, run_id: str) -> dict:
         options = json.loads(self._audit_row(run_id)["options"])
         try:
-            ds = load_sqlite(self.data_db)
-            result = screen(ds.transactions, ds.vendors, contamination=self.contamination)
+            result = self.source.screening(self.contamination)
             cases = build_cases(result)
             if options.get("rules_only"):
                 cases = [c for c in cases if c.rules != ["anomaly"]]
             if options.get("limit"):
                 cases = cases[: options["limit"]]
             screening = {
-                "transactions": len(ds.transactions),
+                "transactions": self.store.count_transactions(),
                 "rule_flags": len(result.flags),
                 "candidates": len(result.candidates),
                 "cases": len(cases),

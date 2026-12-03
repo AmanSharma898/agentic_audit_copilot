@@ -52,3 +52,23 @@ jobs:
             screening-report.txt
             data/screening/
             eval-results/
+
+  databricks-pipeline:
+    # Runs the real medallion code (bronze -> silver -> gold) in a local Spark session with
+    # ANSI SQL on, and checks every flag, score and agent tool answer against the local
+    # pipeline. Needs Java, which ubuntu-latest has.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install
+        run: pip install -e ".[dev,spark,databricks]"
+      - name: Databricks parity tests
+        run: pytest tests/test_databricks.py -v
