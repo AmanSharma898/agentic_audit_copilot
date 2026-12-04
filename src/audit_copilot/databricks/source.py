@@ -9,7 +9,7 @@ from audit_copilot.data.backends import DatabricksSqlBackend, SqlBackend
 from audit_copilot.databricks.settings import GOLD_FLAGS, GOLD_SCORES, DatabricksSettings
 from audit_copilot.screening.pipeline import ScreeningResult, combine
 from audit_copilot.screening.rules import RULES, Flag
-from audit_copilot.tools.sql import TransactionStore
+from audit_copilot.tools.sql import TX_COLUMNS, TransactionStore
 
 _RULE_ORDER = {name: i for i, name in enumerate(RULES)}
 
@@ -54,6 +54,26 @@ class DatabricksSource:
         scores["anomaly_score"] = scores["anomaly_score"].astype(float)
         scores["is_anomaly"] = scores["is_anomaly"].astype(bool)
         return combine(flags, scores)
+
+    def tables(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Silver transactions and vendors as DataFrames (for dashboards), with the same
+        column types as the local SQLite version."""
+        s = self.settings
+        tx = pd.DataFrame(self.backend.rows(
+            f"SELECT {TX_COLUMNS} FROM {s.table('silver_transactions')} ORDER BY txn_id"
+        ))
+        vendors = pd.DataFrame(self.backend.rows(
+            f"SELECT * FROM {s.table('silver_vendors')} ORDER BY vendor_id"
+        ))
+        if tx.empty:
+            raise RuntimeError(
+                f"{s.table('silver_transactions')} is empty; run the Databricks pipeline first"
+            )
+        for col in ("booked_at", "approved_at"):
+            tx[col] = pd.to_datetime(tx[col])
+        tx["amount_eur"] = tx["amount_eur"].astype(float)
+        tx["nights"] = pd.to_numeric(tx["nights"]).astype("Int64")
+        return tx, vendors
 
     def ground_truth(self) -> pd.DataFrame:
         """The planted cases, from the bronze table (for ``--evaluate``)."""
