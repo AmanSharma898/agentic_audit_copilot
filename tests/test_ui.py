@@ -136,3 +136,62 @@ def test_demo_shortcut_then_reset(demo):
     assert not demo.exception
     go(demo, "Review queue")
     assert demo.dataframe[0].value.shape[0] > 1  # a fresh audit, every case open again
+
+
+@pytest.fixture()
+def databricks_ui(tmp_path, monkeypatch):
+    """The UI with the Databricks source switched on. The SQL warehouse is replaced by the
+    local file, so the test checks the UI wiring, not the connection."""
+    import audit_copilot.databricks.source as dbsource
+    from audit_copilot.data import generate, save_sqlite
+    from audit_copilot.data.source import LocalSource
+
+    db = tmp_path / "remote.db"
+    save_sqlite(generate(42, n_invoices=400, n_expenses=200), db)
+
+    class FakeDatabricksSource(LocalSource):
+        def __init__(self):
+            super().__init__(db)
+
+        def describe(self):
+            return "databricks:workspace.audit"
+
+    monkeypatch.setattr(dbsource, "DatabricksSource", FakeDatabricksSource)
+    for key, value in {
+        "AUDIT_DB": tmp_path / "data" / "audit.db", "AUDIT_STATE_DIR": tmp_path / "state",
+        "AUDIT_POLICY_DIR": ROOT / "policies", "AUDIT_LLM": "fake",
+        "AUDIT_SOURCE": "databricks", "DATABRICKS_HOST": "dbc-test.cloud.databricks.com",
+        "DATABRICKS_HTTP_PATH": "/sql/1.0/warehouses/test", "DATABRICKS_TOKEN": "test",
+    }.items():
+        monkeypatch.setenv(key, str(value))
+    at = AppTest.from_file(APP, default_timeout=180).run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def test_databricks_source_needs_no_local_file_and_says_where_data_comes_from(databricks_ui):
+    at = databricks_ui
+    assert at.header[0].value == "Overview"
+    assert at.sidebar.radio(key="source").value == "databricks"
+    assert any("Data from Databricks" in i.value for i in at.info)
+    assert "workspace.audit" in at.sidebar.caption[0].value
+    go(at, "Run audit")
+    assert at.button(key="reread_databricks")
+    assert not [b for b in at.button if b.key == "generate"]  # data lives in Databricks
+
+
+def test_awaiting_review_is_explained_and_links_to_the_queue(databricks_ui):
+    at = start_audit(databricks_ui, limit=3)
+    go(at, "Overview")
+    assert [m for m in at.metric if m.label == "Awaiting review"][0].help
+    assert any("not an error" in m.value for m in at.markdown)
+    at.button(key="overview_to_review").click().run()
+    assert not at.exception
+    assert at.header[0].value == "Review queue"
+
+
+def test_switching_back_to_local_keeps_audits_apart(databricks_ui, tmp_path):
+    at = start_audit(databricks_ui, limit=2)
+    at.sidebar.radio(key="source").set_value("local").run()
+    assert not at.exception
+    assert at.button(key="first_generate")  # no local data yet: the local first-run screen

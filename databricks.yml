@@ -5,7 +5,9 @@
 #   databricks bundle deploy
 #   databricks bundle run audit_copilot_pipeline
 #
-# Works on Databricks Free Edition (serverless only). Upload the CSVs first:
+# Works on Databricks Free Edition (serverless only). The setup task generates the synthetic
+# data in the volume (parameter generate_seed, default 42). To use your own files instead, set
+# generate_seed to "" and upload them first:
 #   audit-copilot generate --out data && audit-copilot databricks upload --data data
 
 bundle:
@@ -30,6 +32,8 @@ resources:
           default: ${var.schema}
         - name: volume
           default: raw
+        - name: generate_seed
+          default: "42"
       tasks:
         - task_key: setup
           notebook_task:

@@ -256,3 +256,16 @@ def test_audit_runs_end_to_end_on_databricks_data(spark, pipeline, settings, ind
     assert audit["cases_total"] == 4
     assert audit["status"] != "failed"
     assert audit["screening"]["transactions"] == source.store.count_transactions()
+
+
+def test_dashboard_tables_from_databricks_match_local(spark, pipeline, ds, settings):
+    from audit_copilot.data.backends import SparkBackend
+    from audit_copilot.databricks.source import DatabricksSource
+
+    tx, vendors = DatabricksSource(settings, SparkBackend(spark)).tables()
+    local = ds.transactions.sort_values("txn_id").reset_index(drop=True)
+    assert list(tx.txn_id) == list(local.txn_id)
+    assert str(tx.booked_at.dtype).startswith("datetime64")
+    np.testing.assert_allclose(tx.amount_eur, local.amount_eur)
+    assert (tx.booked_at.dt.to_period("M") == local.booked_at.dt.to_period("M")).all()
+    assert len(vendors) == len(ds.vendors) and "iban" not in vendors.columns

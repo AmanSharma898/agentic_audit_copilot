@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 from typing import Protocol
 
+import pandas as pd
+
 from audit_copilot.data.store import load_sqlite
 from audit_copilot.screening.pipeline import ScreeningResult, screen
 from audit_copilot.tools.sql import TransactionStore
@@ -21,6 +23,8 @@ class AuditSource(Protocol):
     def describe(self) -> str: ...
 
     def screening(self, contamination: float = 0.01) -> ScreeningResult: ...
+
+    def tables(self) -> tuple[pd.DataFrame, pd.DataFrame]: ...
 
 
 class LocalSource:
@@ -39,6 +43,11 @@ class LocalSource:
         ds = load_sqlite(self.path)
         return screen(ds.transactions, ds.vendors, contamination=contamination)
 
+    def tables(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Transactions and vendors as DataFrames (for dashboards)."""
+        ds = load_sqlite(self.path)
+        return ds.transactions, ds.vendors
+
 
 def source_from_env() -> AuditSource:
     """``AUDIT_SOURCE=databricks`` reads Unity Catalog; anything else reads ``AUDIT_DB``."""
@@ -47,3 +56,9 @@ def source_from_env() -> AuditSource:
 
         return DatabricksSource()
     return LocalSource(os.environ.get("AUDIT_DB", "data/audit.db"))
+
+
+def databricks_configured() -> bool:
+    """True when the settings a SQL warehouse connection needs are in the environment."""
+    return all(os.environ.get(k) for k in
+               ("DATABRICKS_HOST", "DATABRICKS_HTTP_PATH", "DATABRICKS_TOKEN"))

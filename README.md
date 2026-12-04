@@ -144,7 +144,11 @@ audit-copilot investigate --source databricks --limit 5 --evaluate
 audit-copilot serve --source databricks          # or AUDIT_SOURCE=databricks for the API
 ```
 
-The investigator's SQL tools then query `silver_*` through the warehouse (`databricks-sql-connector`), and cases come from the gold tables. The same SQL runs on SQLite, a SQL warehouse or a Spark session (`data/backends.py`); it uses named parameters, which all three understand. Settings: `DATABRICKS_CATALOG` (default `workspace`), `DATABRICKS_SCHEMA` (`audit`), `DATABRICKS_VOLUME` (`raw`). The Streamlit UI still uses the local data.
+The investigator's SQL tools then query `silver_*` through the warehouse (`databricks-sql-connector`), and cases come from the gold tables. The same SQL runs on SQLite, a SQL warehouse or a Spark session (`data/backends.py`); it uses named parameters, which all three understand. Settings: `DATABRICKS_CATALOG` (default `workspace`), `DATABRICKS_SCHEMA` (`audit`), `DATABRICKS_VOLUME` (`raw`).
+
+**The UI on Databricks data.** With `DATABRICKS_HOST`, `DATABRICKS_HTTP_PATH` and `DATABRICKS_TOKEN` set, the sidebar of the Streamlit UI gets a **Data source** switch (start on Databricks with `audit-copilot ui --source databricks`). The dashboard then reads the silver tables and the gold flags and scores, the agents query the warehouse, and audits on Databricks data are kept apart from local ones. On Streamlit Community Cloud, add the three settings and `AUDIT_SOURCE = "databricks"` as secrets.
+
+**Everything inside Databricks.** The `00_setup` task generates the synthetic company straight into the volume (job parameter `generate_seed`, default 42), so `databricks bundle run audit_copilot_pipeline`, or running the notebooks from a Git folder, needs no upload. Set `generate_seed` to an empty value to keep files you uploaded.
 
 ## Quick start
 
@@ -179,6 +183,8 @@ The UI runs on the same service as the API, so audits started in one show up in 
 | Findings & report | All cases with their status; download the report as PDF or Markdown (a draft while reviews are open) |
 | Decision log | Integrity check, every step filtered by case or actor, tokens by agent, and the full record of any entry |
 | Evaluation | Run the evaluation on chosen seeds and see the regression gate, metrics per seed and misses |
+
+Every page explains itself: a "How this works" panel and a two-minute tour on the Overview, tooltips on the headline numbers, a legend for the case statuses, the four reasons a finding waits for review (and that waiting is deliberate human oversight, not a stuck audit), what each decision does, how the hash-chained decision log proves integrity, and what the evaluation gate checks.
 
 Pages can be linked directly, e.g. `http://localhost:8501/?page=Review%20queue`.
 

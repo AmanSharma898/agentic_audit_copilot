@@ -296,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
 
     u = sub.add_parser("ui", help="open the Streamlit UI")
     u.add_argument("--db", default="data/audit.db")
+    u.add_argument("--source", choices=["local", "databricks"], default="local",
+                   help="start on the local file or on the Databricks tables")
     u.add_argument("--state", default="data/state")
     u.add_argument("--llm", choices=["fake", "azure"], default="fake")
     u.add_argument("--port", type=int, default=8501)

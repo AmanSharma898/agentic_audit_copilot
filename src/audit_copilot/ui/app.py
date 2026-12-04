@@ -2,7 +2,9 @@
 
 Run with ``audit-copilot ui``. It works on the same service as the API, in-process, so audits
 started here show up in the API and the other way round. Settings come from the environment:
-AUDIT_DB, AUDIT_STATE_DIR, AUDIT_LLM (fake|azure), AUDIT_EVAL_DIR, AUDIT_BASELINE.
+AUDIT_DB, AUDIT_STATE_DIR, AUDIT_LLM (fake|azure), AUDIT_EVAL_DIR, AUDIT_BASELINE, and
+AUDIT_SOURCE (local|databricks). With DATABRICKS_HOST, DATABRICKS_HTTP_PATH and DATABRICKS_TOKEN
+set, the sidebar can switch the data source to the Databricks tables.
 """
 
 from __future__ import annotations
@@ -18,7 +20,9 @@ import pandas as pd
 import streamlit as st
 
 from audit_copilot.agents.schemas import Citation, Finding, ReviewDecision
-from audit_copilot.data import generate, load_sqlite, save_sqlite
+from audit_copilot.data import generate, save_sqlite
+from audit_copilot.data.source import LocalSource, databricks_configured
+from audit_copilot.graph import REVIEW_CONFIDENCE
 from audit_copilot.report.builder import RED_FLAG_LABELS, STATUS_LABELS
 from audit_copilot.report.markdown import render_markdown
 from audit_copilot.report.pdf import render_pdf
@@ -37,6 +41,7 @@ MODEL_LABELS = {"fake": "offline demo model", "azure-openai": "Azure OpenAI",
                 "scripted": "scripted test model"}
 PAGES = ["Overview", "Run audit", "Review queue", "Findings & report", "Decision log",
          "Evaluation"]
+SOURCES = {"local": "Local file (SQLite)", "databricks": "Databricks (Unity Catalog)"}
 RISK_BADGE = {"high": ("#dc3c3d", "#ffffff"), "medium": ("#f18a59", "#ffffff"),
               "low": ("#fbb315", "#0b0b0b")}
 
@@ -46,23 +51,49 @@ st.set_page_config(page_title="Agentic Audit Copilot", page_icon="🔎", layout=
 # ---------------------------------------------------------------- shared helpers
 
 
-@st.cache_resource(show_spinner="Loading policies and data...")
-def get_service(db: str, state: str, llm: str) -> AuditService:
+def state_dir(source: str) -> str:
+    """Audits on Databricks data are kept apart from audits on the local file."""
+    return STATE if source == "local" else str(Path(STATE) / source)
+
+
+def make_source(source: str, db: str):
+    if source == "databricks":
+        from audit_copilot.databricks.source import DatabricksSource
+
+        return DatabricksSource()
+    return LocalSource(db)
+
+
+@st.cache_resource(show_spinner="Loading policies and connecting to the data...")
+def get_service(db: str, state: str, llm: str, source: str = "local") -> AuditService:
     from audit_copilot.llm import make_llm
     from audit_copilot.rag import PolicyIndex
 
-    return AuditService(db, state, make_llm(llm),
-                        PolicyIndex.from_folder(os.environ.get("AUDIT_POLICY_DIR") or None))
+    return AuditService(None, state, make_llm(llm),
+                        PolicyIndex.from_folder(os.environ.get("AUDIT_POLICY_DIR") or None),
+                        source=make_source(source, db))
+
+
+def _summarize(tx: pd.DataFrame, vendors: pd.DataFrame, result) -> dict:
+    flags = [{"rule": f.rule, "txn_id": t} for f in result.flags for t in f.txn_ids]
+    return {"transactions": tx, "vendors": vendors,
+            "flags": pd.DataFrame(flags, columns=["rule", "txn_id"]),
+            "candidates": result.candidates}
 
 
 @st.cache_data(show_spinner="Screening transactions...")
 def load_data(db: str, mtime: float) -> dict:
-    ds = load_sqlite(db)
-    result = screen(ds.transactions, ds.vendors)
-    flags = [{"rule": f.rule, "txn_id": t} for f in result.flags for t in f.txn_ids]
-    return {"transactions": ds.transactions, "vendors": ds.vendors,
-            "flags": pd.DataFrame(flags, columns=["rule", "txn_id"]),
-            "candidates": result.candidates}
+    tx, vendors = LocalSource(db).tables()
+    return _summarize(tx, vendors, screen(tx, vendors))
+
+
+@st.cache_data(show_spinner="Reading the silver and gold tables from Databricks...", ttl=600)
+def load_databricks_data() -> dict:
+    """Transactions from the silver table; flags and scores from the gold tables the
+    Databricks pipeline wrote (cached for 10 minutes)."""
+    src = make_source("databricks", "")
+    tx, vendors = src.tables()
+    return _summarize(tx, vendors, src.screening())
 
 
 def eur(x: float) -> str:
@@ -97,6 +128,72 @@ def model_label(name: str) -> str:
     return MODEL_LABELS.get(name, name)
 
 
+def go_to(page_name: str) -> None:  # button callback: runs before the page radio is drawn
+    st.session_state["page"] = page_name
+
+
+STATUS_HELP = {
+    "awaiting_review": "The agents finished, but the finding is paused until a person decides.",
+    "auto_accepted": "Medium or low risk, confident and every citation checked: accepted "
+                     "without review.",
+    "approved": "A reviewer confirmed the finding as written.",
+    "edited": "A reviewer changed the finding (risk, rationale or citations), then approved it.",
+    "rejected": "A reviewer decided it is not a finding; it is listed as cleared in the report.",
+    "failed": "The investigation stopped with an error; see the decision log.",
+}
+
+REVIEW_RULES = f"""A finding pauses for a human auditor when **any** of these is true:
+
+- it is a **high-risk** finding,
+- the model's **confidence is below {REVIEW_CONFIDENCE:.0%}**,
+- the **citation guardrail rejected** it (a cited clause or transaction does not exist),
+- the data contained text that looks like a **prompt injection**.
+
+Everything else (confident medium- and low-risk findings) is accepted automatically. Pausing
+is deliberate: the AI proposes, a person decides (human oversight, EU AI Act Art. 14). The
+pause is a LangGraph interrupt with a checkpoint, so a paused case survives a restart."""
+
+
+def status_legend() -> None:
+    with st.expander("What do the case statuses mean?"):
+        st.markdown("\n".join(f"- **{STATUS_LABELS.get(k, k)}**: {v}"
+                              for k, v in STATUS_HELP.items()))
+
+
+def how_it_works(expanded: bool) -> None:
+    with st.expander("How this works", expanded=expanded):
+        st.markdown(
+            "The copilot audits one year of bookings of **Nordwind Industrietechnik GmbH**, a "
+            "fictional company. All data is synthetic; 18 suspicious cases were planted on "
+            "purpose so the results can be checked.\n\n"
+            "1. **Screening**: six rules (split invoices, duplicate payments, unknown vendors, "
+            "self-approval, round sums to high-risk countries, expenses above the cap) plus an "
+            "anomaly model flag suspicious transactions.\n"
+            "2. **Agents** investigate each case: an *investigator* queries the data with SQL "
+            "tools, a *policy agent* finds the governing clauses in the internal policies "
+            "(RAG), an *assessor* writes the finding, and a *supervisor* keeps them in order.\n"
+            "3. **Guardrails** mask personal data before the model sees it and reject any "
+            "finding that cites a clause or transaction that does not exist.\n"
+            "4. **Human review**: risky or uncertain findings wait for an auditor "
+            "(**Review queue**).\n"
+            "5. **Report**: once every paused finding is decided, the audit report is ready as "
+            "PDF or Markdown, with sources. Every step is in the tamper-evident **Decision log**."
+        )
+
+
+def quick_tour() -> None:
+    with st.expander("Try it in 2 minutes"):
+        st.markdown(
+            "1. Open **Review queue** and read the first finding: rationale, policy clauses, "
+            "transactions and the agents' steps.\n"
+            "2. Enter your name, choose **Approve**, **Edit and approve** or **Reject**, and "
+            "submit.\n"
+            "3. Use **Demo shortcut: approve the rest** to decide the remaining findings.\n"
+            "4. Open **Findings & report** and download the final PDF report.\n"
+            "5. Open **Decision log** to see your decisions recorded next to every agent step."
+        )
+
+
 @st.cache_resource
 def demo_lock() -> threading.Lock:  # one setup at a time, across all visitors
     return threading.Lock()
@@ -110,10 +207,28 @@ def setup_demo() -> None:
     get_service(DB, STATE, LLM).start_audit()
 
 
+# ---------------------------------------------------------------- data source
+
+st.sidebar.title("🔎 Audit Copilot")
+_source_options = ["local"] + (["databricks"] if databricks_configured() else [])
+if "source" not in st.session_state:
+    wanted = os.environ.get("AUDIT_SOURCE", "local").lower()
+    st.session_state["source"] = wanted if wanted in _source_options else "local"
+if len(_source_options) > 1:
+    st.sidebar.radio("Data source", _source_options, key="source", format_func=SOURCES.get,
+                     help="Local: the SQLite file from `audit-copilot generate`, screened in "
+                          "pandas. Databricks: the silver tables in Unity Catalog through a SQL "
+                          "warehouse, with flags and anomaly scores from the gold tables.")
+SOURCE = st.session_state["source"]
+if os.environ.get("AUDIT_SOURCE", "").lower() == "databricks" and SOURCE == "local" \
+        and not databricks_configured():
+    st.sidebar.warning("AUDIT_SOURCE is databricks, but DATABRICKS_HOST, DATABRICKS_HTTP_PATH "
+                       "or DATABRICKS_TOKEN is missing, so the local data is used.")
+
 # ---------------------------------------------------------------- first run
 
 
-if not Path(DB).exists() and DEMO:
+if SOURCE == "local" and not Path(DB).exists() and DEMO:
     with demo_lock():
         if not Path(DB).exists():
             with st.spinner("Setting up the demo: generating a synthetic company and running "
@@ -121,7 +236,7 @@ if not Path(DB).exists() and DEMO:
                 setup_demo()
     st.rerun()
 
-if not Path(DB).exists():
+if SOURCE == "local" and not Path(DB).exists():
     st.title("🔎 Agentic Audit Copilot")
     st.write("No transaction data yet. Generate a synthetic company with planted red flags "
              "to start.")
@@ -132,18 +247,38 @@ if not Path(DB).exists():
         st.rerun()
     st.stop()
 
-svc = get_service(DB, STATE, LLM)
-data = load_data(DB, Path(DB).stat().st_mtime)
+try:
+    svc = get_service(DB, state_dir(SOURCE), LLM, SOURCE)
+    data = (load_databricks_data() if SOURCE == "databricks"
+            else load_data(DB, Path(DB).stat().st_mtime))
+except Exception as e:  # Databricks unreachable, tables missing, ...
+    st.title("🔎 Agentic Audit Copilot")
+    st.error(f"Could not read the data from {SOURCES[SOURCE]}: {e}")
+    if SOURCE == "databricks":
+        st.markdown("Check that the SQL warehouse is running and that the pipeline has run "
+                    "(job `audit_copilot_pipeline`, or the notebooks in `databricks/notebooks/` "
+                    "in order). Switch the data source in the sidebar to keep working locally.")
+    st.stop()
 
 if "pending_run_id" in st.session_state:  # set by "Start audit" before the selector exists
     st.session_state["run_id"] = st.session_state.pop("pending_run_id")
 
 # ---------------------------------------------------------------- sidebar
 
-st.sidebar.title("🔎 Audit Copilot")
 if DEMO:
     st.sidebar.info(f"**Demo** · synthetic company · {model_label(svc.llm.name)}"
                     + (" (production uses Azure OpenAI)" if svc.llm.name == "fake" else ""))
+    with st.sidebar.expander("About this demo"):
+        st.markdown(
+            "An AI copilot for internal audit: it flags suspicious transactions, explains each "
+            "flag against the company's policies, and writes a report with sources. Risky "
+            "findings always wait for a human decision.\n\n"
+            + ("The **offline demo model** gives scripted, repeatable answers so the demo "
+               "needs no API key; it calls the same tools and passes the same guardrails as the "
+               "real model. Production runs on **Azure OpenAI**."
+               if svc.llm.name == "fake" else
+               f"Answers come from **{model_label(svc.llm.name)}**.")
+        )
 if "page" not in st.session_state:  # deep link: ?page=Review%20queue
     wanted = st.query_params.get("page")
     st.session_state["page"] = wanted if wanted in PAGES else PAGES[0]
@@ -159,9 +294,11 @@ if audits:
 else:
     st.sidebar.info("No audit yet: start one under **Run audit**.")
 st.sidebar.divider()
-st.sidebar.caption(f"Model: **{model_label(svc.llm.name)}**  \nData: `{DB}`  \n"
+data_label = (f"Databricks `{svc.source.describe().removeprefix('databricks:')}`"
+              if SOURCE == "databricks" else f"`{DB}`")
+st.sidebar.caption(f"Model: **{model_label(svc.llm.name)}**  \nData: {data_label}  \n"
                    "All data is synthetic.")
-if DEMO and st.sidebar.button("Reset demo", key="reset_demo",
+if DEMO and SOURCE == "local" and st.sidebar.button("Reset demo", key="reset_demo",
                               help="Start again from a fresh company and audit"):
     with demo_lock(), st.spinner("Resetting the demo..."):
         setup_demo()
@@ -177,19 +314,44 @@ if DEMO and st.sidebar.button("Reset demo", key="reset_demo",
 def page_overview() -> None:
     st.header("Overview")
     flash()
+    how_it_works(expanded=DEMO and not st.session_state.get("seen_intro"))
+    st.session_state["seen_intro"] = True
+    if DEMO:
+        quick_tour()
+    if SOURCE == "databricks":
+        st.info(f"**Data from Databricks** ({svc.source.describe().removeprefix('databricks:')}"
+                "): transactions come from the cleaned *silver* tables, flags and anomaly "
+                "scores from the *gold* tables the Databricks pipeline wrote (rules as Spark "
+                "SQL, anomaly model tracked in MLflow). The agents query the same tables "
+                "through a SQL warehouse.")
     tx = data["transactions"]
     audit = svc.get_audit(run_id, with_cases=False) if run_id else None
     states = svc.case_states(run_id) if run_id else []
     findings = [s for s in states if (s.get("finding") or {}).get("is_finding")
                 and s.get("status") not in ("rejected", "failed")]
 
+    pending = audit["case_status"].get("awaiting_review", 0) if audit else 0
     c = st.columns(5)
-    c[0].metric("Transactions", f"{len(tx):,}")
-    c[1].metric("Volume", f"EUR {tx.amount_eur.sum() / 1e6:,.1f}m")
-    c[2].metric("Flagged by screening", f"{len(data['candidates']):,}")
-    c[3].metric("Findings", len(findings) if audit else "-")
-    c[4].metric("Awaiting review",
-                audit["case_status"].get("awaiting_review", 0) if audit else "-")
+    c[0].metric("Transactions", f"{len(tx):,}", help="Invoices and expense claims in the data.")
+    c[1].metric("Volume", f"EUR {tx.amount_eur.sum() / 1e6:,.1f}m",
+                help="Total amount of all transactions.")
+    c[2].metric("Flagged by screening", f"{len(data['candidates']):,}",
+                help="Transactions hit by at least one rule or by the anomaly model. Only "
+                     "these are investigated by the agents.")
+    c[3].metric("Findings", len(findings) if audit else "-",
+                help="Cases the agents confirmed as a breach in the selected audit, "
+                     "excluding findings a reviewer rejected.")
+    c[4].metric("Awaiting review", pending if audit else "-",
+                help="Findings paused for a human decision. This is by design: high-risk, "
+                     "low-confidence or guardrail-rejected findings always wait for an "
+                     "auditor.")
+    if pending:
+        box = st.container(border=True)
+        box.markdown(f"**{pending} finding(s) are waiting for your decision.** This is not an "
+                     "error: the copilot never finalises a risky or uncertain finding on its "
+                     "own. Decide them in the review queue to get the final report.")
+        box.button("Open the review queue", on_click=go_to, args=("Review queue",),
+                   type="primary", key="overview_to_review")
 
     left, right = st.columns(2)
     with left:
@@ -217,6 +379,7 @@ def page_overview() -> None:
                 charts.ranked_bars(pd.DataFrame(outcome.items(), columns=["outcome", "cases"]),
                                    "outcome", "cases", value_title="Cases"),
                 width="stretch", theme=None)
+            status_legend()
 
     st.subheader("Spend per month" + (" (months with findings highlighted)" if audit else ""))
     monthly = (tx.assign(month=tx.booked_at.dt.to_period("M").dt.to_timestamp())
@@ -238,6 +401,8 @@ def page_run() -> None:
     flash()
     st.write("Screening flags suspicious transactions; the agents investigate each case and "
              "pause risky or uncertain findings for your review.")
+    st.caption("An audit's status stays **awaiting review** until every paused finding is "
+               "decided, then it changes to **completed** and the final report is available.")
     rules_only = st.checkbox("Only rule-based cases (skip anomaly-only cases)", key="rules_only")
     limit = st.number_input("Investigate at most this many cases (0 = all)", min_value=0,
                             max_value=1_000, value=0, step=1, key="limit")
@@ -262,6 +427,20 @@ def page_run() -> None:
             "Model": a["llm"], "Cases": a["cases_total"],
             "Awaiting review": a["case_status"].get("awaiting_review", 0),
         } for a in audits]), hide_index=True, width="stretch")
+        status_legend()
+
+    if SOURCE == "databricks":
+        with st.expander("Refresh the Databricks data"):
+            st.markdown(
+                "The data lives in Unity Catalog. To load a new synthetic company, run the job "
+                "`audit_copilot_pipeline` again (it generates the data in `00_setup`, then "
+                "builds bronze, silver and gold), or upload new CSVs with "
+                "`audit-copilot databricks upload` first. The UI re-reads the tables every "
+                "10 minutes.")
+            if st.button("Re-read the tables now", key="reread_databricks"):
+                load_databricks_data.clear()
+                st.rerun()
+        return
 
     with st.expander("Generate new demo data"):
         st.warning("This replaces the transaction data. Audits already run will no longer "
@@ -306,6 +485,8 @@ def page_review() -> None:
                    "**Findings & report**.")
         return
     st.write(f"**{len(reviews)}** finding(s) wait for an auditor's decision.")
+    with st.expander("Why do findings wait here?"):
+        st.markdown(REVIEW_RULES)
     st.dataframe(pd.DataFrame([{
         "Case": r["case_id"], "Red flag": flag_label(r["red_flag"]),
         "Risk": r["risk_level"] if r["is_finding"] else "none",
@@ -371,6 +552,10 @@ def page_review() -> None:
 
     st.divider()
     st.subheader("Your decision")
+    st.caption("**Approve**: the finding goes into the report as written. **Edit and approve**: "
+               "correct risk, rationale or citations first; the citation guardrail checks the "
+               "edit again. **Reject**: not a breach; the case is listed as cleared. Your name "
+               "and comment are written to the decision log.")
     decision = st.radio("Decision", ["approve", "edit", "reject"], horizontal=True,
                         key=f"decision_{choice}",
                         format_func={"approve": "Approve", "edit": "Edit and approve",
@@ -465,13 +650,16 @@ def page_report() -> None:
     chosen = st.multiselect("Show status", statuses, default=statuses, key="status_filter")
     st.dataframe(df[df.Status.isin(chosen)] if not df.empty else df, hide_index=True,
                  width="stretch")
+    status_legend()
 
     st.subheader("Audit report")
     pending = sum(c["status"] == "awaiting_review" for c in cases)
     draft = False
     if pending:
         st.info(f"{pending} case(s) still wait for review, so the final report is not "
-                "available yet. You can download a draft.")
+                "available yet. You can download a draft, marked as such, in the meantime.")
+        st.button("Open the review queue", on_click=go_to, args=("Review queue",),
+                  key="report_to_review")
         draft = st.toggle("Draft report", value=False, key="draft")
         if not draft:
             return
@@ -524,6 +712,10 @@ def _summary(e: dict) -> str:
 
 def page_log() -> None:
     st.header("Decision log")
+    st.caption("Every model call, tool call, guardrail verdict and reviewer decision is "
+               "appended here and never changed. Each entry stores the hash of the one before "
+               "it, so editing or deleting any entry breaks the chain and the integrity check "
+               "below fails (record keeping as in EU AI Act Art. 12).")
     if not run_id:
         st.info("Run an audit first.")
         return
@@ -595,6 +787,21 @@ def page_eval() -> None:
     flash()
     st.write("Runs the whole pipeline on fresh synthetic companies and scores it against the "
              "planted cases and the committed baseline.")
+    with st.expander("What the metrics and the regression gate mean"):
+        st.markdown(
+            "- **Screening recall**: planted cases the rules or the anomaly model flag.\n"
+            "- **Correct policy**: planted cases whose finding cites the planted clause.\n"
+            "- **Red flag accuracy**: planted cases with the right red flag.\n"
+            "- **Planted confirmed**: planted cases reported as findings, not cleared.\n"
+            "- **Citation validity**: findings whose every cited clause and transaction "
+            "exists.\n"
+            "- **Review routing**: high-risk or guardrail-rejected findings sent to a human.\n"
+            "- **False alarm rate**: cases never planted that are reported as findings "
+            "(at most 10%).\n\n"
+            "The **regression gate** requires 100% on every metric above (except false alarms) "
+            "on every seed, and every planted case found with its expected clause. CI runs the "
+            "same gate, so a prompt, model or rule change that misses a case is stopped before "
+            "deployment.")
     seeds_txt = st.text_input("Seeds", "7 42 2026", key="eval_seeds")
     if st.button("Run evaluation", type="primary", key="run_eval"):
         try:
